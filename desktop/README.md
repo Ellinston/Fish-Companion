@@ -1,21 +1,22 @@
 # 小鱼桌宠语音与识屏
 
-本目录给 [dsh-pet-indesktop v4.3.4 Chat 版](https://github.com/MerZlin/dsh-pet-indesktop/tree/v4.3.4) 增加两种语音引擎和按键听写，修复未打开聊天窗时的识屏记录丢失。三个功能均集成在桌宠现有窗口中。无需另开网页或启动常驻服务。
+本目录给 [dsh-pet-indesktop v4.3.4 Chat 版](https://github.com/MerZlin/dsh-pet-indesktop/tree/v4.3.4) 增加两种语音引擎、按键听写和全局语音对话，修复未打开聊天窗时的识屏记录丢失。无需另开网页或启动常驻服务。
 
 ## 在桌宠里使用
 
 1. 右键桌宠，打开「设置 → 语音」。在「语音引擎」中选择服务，在其下方选择音色、填写对应服务的 API Key。点击「立即试听」会应用当前设置，调用所选服务，可能产生费用。最后点「保存并退出」。
 2. 「朗读聊天回复」和「朗读识屏回复」分别控制，默认都关。无需开启整点报时。一次读最多 240 字，跳过代码块和链接。识屏朗读遵守免打扰。切换语音引擎也会影响报时等原有语音功能。
-3. 双栏「AI 对话」输入框旁点击「听写 F4」或按 F4 开始录音，再点一次或按 F4 结束并转写。文字插入光标处，检查后按 Enter 发送。录音期间按 Esc、隐藏聊天窗或达到 30 秒会丢弃本次录音。结束后按 Esc 只能放弃返回结果，已经发出的请求无法撤回。
-4. 「看看屏幕」的观察结果以文字问答进入当前角色会话。双栏窗口还在生成上一条回答时，最多暂存最近 8 条识屏问答，结束后写入同一会话。清空、删除或切换会话时不会把暂存内容带进新对话。框选「问问肥鱼」仍使用原有独立浮窗，支持朗读。
+3. Windows 全局语音对话在「桌宠设置 → 互动 → 快捷键 → 语音对话」绑定，默认留空。可用 `Ctrl+Alt+Q`，保存后在任何程序里按一次开始录音，再按一次上传识别并自动发送，无需打开聊天窗或按回车。两种聊天界面都可用。小鱼用气泡显示状态和回复摘要，开启「朗读聊天回复」即可听到回答。要放弃录音，右键托盘图标选「取消语音输入」，或等 30 秒自动丢弃。识别中取消会忽略转写结果，已上传的音频无法撤回。已提交的聊天请求不会被取消。
+4. 双栏「AI 对话」输入框旁点击「听写 F4」或按 F4 开始录音，再点一次或按 F4 结束并转写。文字插入光标处，检查后按 Enter 发送。录音期间按 Esc、隐藏聊天窗或达到 30 秒会丢弃本次录音。结束后按 Esc 只能放弃返回结果，已经发出的请求无法撤回。
+5. 「看看屏幕」的观察结果以文字问答进入当前角色会话。双栏窗口还在生成上一条回答时，最多暂存最近 8 条识屏问答，结束后写入同一会话。清空、删除或切换会话时不会把暂存内容带进新对话。框选「问问肥鱼」仍使用原有独立浮窗，支持朗读。
 
 ## 选择服务
 
 | 功能 | 模型 | 设置位置 |
 | --- | --- | --- |
-| 中文朗读 | 阿里云百炼北京地域 `qwen3-tts-flash` | 千问 Flash，苏瑶或芊悦。[官方试听](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)和[接口](https://help.aliyun.com/zh/model-studio/qwen-tts-api) |
+| 中文朗读 | 阿里云百炼北京地域 `qwen3-tts-flash` | 千问 Flash，可选四月（`Maia`，知性温柔）、苏瑶（`Serena`，温柔）或芊悦（`Cherry`，明快）。[官方试听](https://help.aliyun.com/zh/model-studio/qwen-tts-voice-list)和[接口](https://help.aliyun.com/zh/model-studio/qwen-tts-api) |
 | 中文朗读 | 硅基流动 `FunAudioLLM/CosyVoice2-0.5B` | CosyVoice 2，建议先试听 Claire 和 Diana。[官方音色](https://docs.siliconflow.cn/docs/userguide/capabilities/text-to-speech)和[接口](https://docs.siliconflow.cn/docs/api/audio-speech-post) |
-| 按键听写 | 硅基流动 `FunAudioLLM/SenseVoiceSmall` | 沿用硅基流动凭据。选择其他朗读引擎时，展开「CosyVoice 2」填写即可。[接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post) |
+| 按键听写和语音对话 | 硅基流动 `FunAudioLLM/SenseVoiceSmall` | 沿用硅基流动凭据。选择其他朗读引擎时，展开「CosyVoice 2」填写即可。[接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post) |
 
 已有的小米、豆包等选项继续可用。费用请看[百炼价格表](https://help.aliyun.com/zh/model-studio/model-pricing)和[硅基流动价格表](https://www.siliconflow.cn/pricing)。
 
@@ -23,7 +24,7 @@
 
 - 聊天模型、百炼与硅基流动的密钥相互独立。新凭据沿用桌宠的系统钥匙串，失败时会提示。请勿提交密钥、日志或个人配置。
 - 朗读会把回答文字交给选定语音引擎。自动回退开启时可能转交备用服务。只想用指定服务时请关掉「失败自动回退」。生成的音频沿用原有本地缓存。
-- 录音保存在内存中，只有主动结束才会将录音上传到硅基流动。未配置凭据时不会启动录音。聊天模型只会收到确认发送的文字。
+- 录音保存在内存中，只有主动结束才会将录音上传到硅基流动。未配置凭据时不会启动录音。全局语音对话第二次按键即确认发送识别文字，沿用当前角色会话和聊天模型。需要先校对时可用聊天窗 F4 听写。
 - 原有识屏可能把截图发给视觉模型。本扩展不扩大识屏白名单、不启用主动识屏、不接管键鼠。
 
 ## 从源码复现
@@ -37,14 +38,14 @@ python -m venv ../pet-venv
 ../pet-venv/Scripts/python.exe -m pip install -r ../pet-source/requirements.txt -c desktop/constraints.txt
 Set-Location ../pet-source
 $env:QT_QPA_PLATFORM = "offscreen"
-../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py
+../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
 打包沿用[上游 Windows 说明](https://github.com/MerZlin/dsh-pet-indesktop/blob/v4.3.4/docs/ONEDIR_PACKAGING.md)。先备份配置、退出正在运行的桌宠，确认帧序列素材已准备好。上游打包脚本会结束同名进程。本仓库只提供源码变更和测试，不含程序包、角色素材或任何个人数据。
 
 - [应用脚本](apply.py) 和 [接入补丁](integration.patch) 负责连接设置页、聊天窗、识屏回调及原有语音通道。
-- [语音服务](extension/pet/tts/fish_cloud.py)、[听写](extension/pet/chat/fish_dictation.py)、[朗读](extension/pet/fish_speech.py) 是新增实现。
+- [语音服务](extension/pet/tts/fish_cloud.py)、[听写](extension/pet/chat/fish_dictation.py)、[全局语音对话](extension/pet/chat/fish_voice_chat.py)、[朗读](extension/pet/fish_speech.py) 是新增实现。
 - [回归测试](extension/tests/test_fish_voice.py) 使用临时会话和模拟音频服务，无须真实密钥或麦克风。
 - 上游部分遵守 [MIT 许可](LICENSE.upstream)。
 - [验证记录](verification.md) 汇总了测试、打包检查和未验证范围。

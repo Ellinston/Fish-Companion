@@ -102,7 +102,8 @@ class Qwen(_Cloud):
     model = "qwen3-tts-flash"
     availability_code = "qwen-key-missing"
     unavailable_message = "请在语音设置里填写百炼北京地域的 API Key。"
-    fields = _fields("qwen", (("Serena", "苏瑶 · 温柔"), ("Cherry", "芊悦 · 明快")),
+    fields = _fields("qwen", (("Maia", "四月 · 知性温柔"), ("Serena", "苏瑶 · 温柔"),
+                             ("Cherry", "芊悦 · 明快")),
                      "请使用百炼北京地域的凭据。")
 
     def audio(self, text, voice, key):
@@ -120,7 +121,7 @@ class Silicon(_Cloud):
     fields = _fields("silicon", (
         ("claire", "Claire · 温柔"), ("diana", "Diana · 轻快"), ("anna", "Anna · 沉稳"),
         ("bella", "Bella · 热情"), ("alex", "Alex · 男声"),
-    ), "聊天窗 F4 听写共用此凭据。")
+    ), "语音对话和聊天窗 F4 听写共用此凭据。")
 
     def audio(self, text, voice, key):
         return _post(SILICON + "/speech", key, {

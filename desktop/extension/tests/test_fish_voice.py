@@ -133,7 +133,7 @@ def test_network_contracts(tmp_path, monkeypatch):
     assert cloud.transcribe(wav, "example-token") == "transcript"
     assert json.loads(requests[0][1]["body"])["input"] == {
         "text": "reply",
-        "voice": "Serena",
+        "voice": "Maia",
         "language_type": "Chinese",
     }
     assert requests[1] == (signed.replace("http:", "https:"), {})

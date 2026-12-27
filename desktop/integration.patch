@@ -1,5 +1,5 @@
 diff --git a/pet/app.py b/pet/app.py
-index dd55898..7695503 100644
+index dd55898..02a321d 100644
 --- a/pet/app.py
 +++ b/pet/app.py
 @@ -1171,6 +1171,8 @@ class PetInstance:
@@ -62,7 +62,55 @@ index dd55898..7695503 100644
          if self._chime_wanted():
              service = self._ensure_chime_service()
              if service.is_running():
-@@ -2978,6 +3001,7 @@ class AppShell:
+@@ -2460,6 +2483,8 @@ class AppShell:
+             # AppShell，故直接取 self.speak_self_talk——写 self.shell 会
+             # AttributeError（见 _precache 段同款注释）。
+             self._overlay_shell.on_self_talk_speak = self.speak_self_talk
++            if self.enable_chat:
++                self._overlay_shell.on_cancel_voice_input = self._cancel_voice_chat
+             self._overlay_shell.start()
+             selector = getattr(self._overlay_shell, "select_slot", None)
+             if self._slot_id is not None and callable(selector):
+@@ -2590,6 +2615,7 @@ class AppShell:
+                     "open_chat": self._hotkey_open_chat,
+                     "look_screen": self._hotkey_look_screen,
+                     "screen_capture": self._hotkey_screen_capture,
++                    "voice_chat": self._hotkey_voice_chat,
+                 })
+         except Exception:
+             logging.exception("注册全局快捷键失败（右键菜单仍可用）")
+@@ -2610,6 +2636,19 @@ class AppShell:
+         if callable(quick):
+             quick()
+
++    def _hotkey_voice_chat(self) -> None:
++        if not self.enable_chat:
++            return
++        if getattr(self, "_voice_chat", None) is None:
++            from .chat.fish_voice_chat import VoiceChat
++            self._voice_chat = VoiceChat(self)
++        self._voice_chat.toggle()
++
++    def _cancel_voice_chat(self) -> None:
++        chat = getattr(self, "_voice_chat", None)
++        if chat is not None:
++            chat.discard()
++
+     def _hotkey_look_screen(self) -> None:
+         """看看屏幕：与右键「看看屏幕」同一条入口（不传 sprite = 主宠）。"""
+         look = getattr(self._hotkey_overlay(), "look_at_screen", None)
+@@ -2970,6 +3009,10 @@ class AppShell:
+                 body.stop()
+             except Exception:
+                 logging.exception("退出时停止灵动岛碰撞体失败")
++        voice_chat = getattr(self, "_voice_chat", None)
++        if voice_chat is not None:
++            voice_chat.cancel()
++            voice_chat.service.stop()
+         # 进程级全局订阅注销：类级 list 长期持有本 shell 强引用，不注销会
+         # 阻碍 GC（no-chat 变体无 ChatService，导入守卫与注册处同口径）
+         try:
+@@ -2978,6 +3021,7 @@ class AppShell:
              _ChatService = None
          if _ChatService is not None:
              try:
@@ -70,7 +118,7 @@ index dd55898..7695503 100644
                  _ChatService.unregister_global_finished(self._on_global_chat_finished)
              except Exception:
                  logging.exception("退出时注销全局聊天订阅失败")
-@@ -3140,6 +3164,7 @@ class AppShell:
+@@ -3140,6 +3184,7 @@ class AppShell:
                  shell._settings_child_active = False
                  try:
                      from .chat.service import ChatService as _ChatService
@@ -78,6 +126,14 @@ index dd55898..7695503 100644
                      _ChatService.unregister_global_finished(shell._on_global_chat_finished)
                  except Exception:
                      pass
+@@ -4735,6 +4780,7 @@ class AppShell:
+         if self.enable_chat:
+             add_tray_action(menu, 'AI 对话', self.instance.open_chat)
+             add_tray_action(menu, '快速对话（气泡）', self.instance.open_quick_chat)
++            add_tray_action(menu, '取消语音输入', self._cancel_voice_chat)
+             add_tray_action(menu, 'AI 设置', self.instance.open_chat_settings)
+         add_tray_action(menu, '桌宠设置', self.instance.open_modern_settings)
+
 diff --git a/pet/chat/modern_styles.qss b/pet/chat/modern_styles.qss
 index 59df73a..ea3a004 100644
 --- a/pet/chat/modern_styles.qss
@@ -188,7 +244,7 @@ index 09e1550..3ed12e9 100644
      def _refresh_status_style(self) -> None:
          self.status_dot.style().unpolish(self.status_dot)
 diff --git a/pet/config.py b/pet/config.py
-index 6f85d0a..bf566b1 100644
+index 6f85d0a..7bddc06 100644
 --- a/pet/config.py
 +++ b/pet/config.py
 @@ -1278,7 +1278,11 @@ class Config:
@@ -198,13 +254,27 @@ index 6f85d0a..bf566b1 100644
 -            "voice_chime_tts_backend": "edge",  # edge / mimo / sapi / doubao
 +            "chat_reply_voice_enabled": False,
 +            "screen_reply_voice_enabled": False,
-+            "voice_chime_qwen_voice": "Serena",
++            "voice_chime_qwen_voice": "Maia",
 +            "voice_chime_silicon_voice": "claire",
 +            "voice_chime_tts_backend": "edge",
              "voice_chime_tts_fallback": True,  # 主后端失败自动回退 edge
              "voice_chime_mimo_model": "mimo-v2.5-tts",  # 或 mimo-v2.5-tts-voicedesign
              "voice_chime_mimo_voice": "冰糖",  # 内置音色 id（中文名即 id）
-@@ -1564,6 +1568,10 @@ class Config:
+@@ -1322,11 +1326,12 @@ class Config:
+             # 把城市名报出来，与其猜一个大概率不对的城市，不如给一句可执行的引导
+             # （"还没选天气城市：右键菜单 → 天气城市 → 添加城市…"）。
+             # 全局快捷键（进程级，不随每宠不同）：空串 = 未绑定。
+-            # 三个动作见 pet/hotkeys.py 的 ACTIONS；写进来时按 hotkey_spec 收成
++            # 动作见 pet/hotkeys.py 的 ACTIONS；写进来时按 hotkey_spec 收成
+             # 规范形式，不认识的一律清空（配置里不存脏值）。
+             "hotkey_open_chat": "",
+             "hotkey_look_screen": "",
+             "hotkey_screen_capture": "",
++            "hotkey_voice_chat": "",
+             "weather_enabled": True,  # 天气功能总开关
+             "weather_city": "",  # 当前城市（空 = 还没选，菜单会引导去添加）
+             "weather_city_list": [],  # 城市清单（全局，上限 12，见 weather.MAX_CITIES）
+@@ -1564,6 +1569,10 @@ class Config:
              "voice_chime_show_quote",
              "voice_chime_custom_quotes_zh",
              "voice_chime_custom_quotes_en",
@@ -215,6 +285,80 @@ index 6f85d0a..bf566b1 100644
              "voice_chime_tts_backend",
              "voice_chime_tts_fallback",
              "voice_chime_mimo_model",
+@@ -1620,6 +1629,7 @@ class Config:
+             "hotkey_open_chat",
+             "hotkey_look_screen",
+             "hotkey_screen_capture",
++            "hotkey_voice_chat",
+         ):
+             if key not in raw:
+                 continue
+@@ -1942,7 +1952,7 @@ class Config:
+         # 归一化放在这里而不是只靠设置页，是因为配置文件可能被手改。
+         from . import hotkey_spec as _hotkey_spec
+         for _hotkey_key in ("hotkey_open_chat", "hotkey_look_screen",
+-                            "hotkey_screen_capture"):
++                            "hotkey_screen_capture", "hotkey_voice_chat"):
+             self.data[_hotkey_key] = _hotkey_spec.normalize(self.data.get(_hotkey_key))
+         # 枚举键必须先 str() 再判成员：直接 `x not in {...}` 遇到 list/dict 抛
+         # TypeError: unhashable type（json 合法脏值），Config() 构造失败 → 启动崩、
+diff --git a/pet/hotkeys.py b/pet/hotkeys.py
+index ab99bc9..8469a3c 100644
+--- a/pet/hotkeys.py
++++ b/pet/hotkeys.py
+@@ -1,7 +1,7 @@
+ # -*- coding: utf-8 -*-
+ """进程级全局快捷键服务：``RegisterHotKey`` → ``WM_HOTKEY`` → 回调。
+
+-三个动作用户可各绑一个组合键（默认**都不绑**，行为与加这个功能之前逐位相同）：
++用户可为每个动作绑定一个组合键（默认**都不绑**，行为与加这个功能之前逐位相同）：
+
+ ===============  ============================================  ==========================
+ 动作             落在哪个既有入口                                备注
+@@ -9,11 +9,12 @@
+ ``open_chat``    ``PetInstance.open_chat``                     右键菜单「AI 对话」同一条
+ ``look_screen``  ``OverlayShell.look_at_screen(sprite=None)``   右键「看看屏幕」；``None`` = 主宠
+ ``screen_capture`` ``OverlayShell.on_screen_capture``           右键「截图提问」同一条
++``voice_chat``   ``AppShell._hotkey_voice_chat``                 无需打开对话窗口
+ ===============  ============================================  ==========================
+
+ 纪律：
+
+-- **不复制实现**：三个回调由 :class:`~pet.app.AppShell` 注入，这里只负责按键 → 动作。
++- **不复制实现**：回调由 :class:`~pet.app.AppShell` 注入，这里只负责按键 → 动作。
+ - **独占失败要报**：Windows 的全局热键表是独占的，``RegisterHotKey`` 失败（通常是
+   已被别的程序占用）时把失败项返回给调用方与日志，绝不假装成功。
+ - **回调不在原生消息里直接跑**：``WM_HOTKEY`` 是在事件过滤器中同步到达的，重活
+@@ -43,6 +44,7 @@ ACTIONS: dict[str, str] = {
+     "open_chat": "hotkey_open_chat",
+     "look_screen": "hotkey_look_screen",
+     "screen_capture": "hotkey_screen_capture",
++    "voice_chat": "hotkey_voice_chat",
+ }
+
+ #: 动作的中文名（日志/提示用）
+@@ -50,6 +52,7 @@ ACTION_LABELS: dict[str, str] = {
+     "open_chat": "AI 对话",
+     "look_screen": "看看屏幕",
+     "screen_capture": "截图提问",
++    "voice_chat": "语音对话",
+ }
+
+ #: 注册 id 基址（进程内唯一即可；不与 Windows 预定义热键冲突）
+diff --git a/pet/overlay_shell.py b/pet/overlay_shell.py
+index ce62daf..26a7617 100644
+--- a/pet/overlay_shell.py
++++ b/pet/overlay_shell.py
+@@ -4439,6 +4439,9 @@ class OverlayShell(QObject):
+         menu.addSeparator()
+         # 与 legacy 托盘同口径：菜单先关、回调延到菜单关闭后执行（原生菜单跟踪
+         # 会话里开窗/冒泡会被 AppKit 抑制，见 shared.run_after_menu_closed）。
++        cancel_voice = getattr(self, "on_cancel_voice_input", None)
++        if callable(cancel_voice):
++            add_tray_action(menu, "取消语音输入", cancel_voice)
+         add_tray_action(menu, "桌宠设置",
+                         lambda: self.open_settings_for(self.sprite))
+         # legacy 托盘两项（app.py:3333-3343）：鼠标穿透的取消入口只有托盘/设置页，
 diff --git a/pet/screen_capture/ask_dialog.py b/pet/screen_capture/ask_dialog.py
 index a20055c..100dc7e 100644
 --- a/pet/screen_capture/ask_dialog.py
@@ -228,6 +372,81 @@ index a20055c..100dc7e 100644
 
      def _on_error(self, gen: int, reason: str) -> None:
          if gen != self._gen:
+diff --git a/pet/settings_hotkeys.py b/pet/settings_hotkeys.py
+index 5074352..0bbe711 100644
+--- a/pet/settings_hotkeys.py
++++ b/pet/settings_hotkeys.py
+@@ -1,8 +1,9 @@
+ # -*- coding: utf-8 -*-
+-"""设置页「互动 · 快捷键」：三个动作的**系统级**热键录入。
++"""设置页「互动 · 快捷键」：各动作的**系统级**热键录入。
+
+-三个动作与右键菜单同名同实现（不复制行为，只换触发方式）：
++动作与入口：
+
++- 语音对话 → ``AppShell._hotkey_voice_chat``
+ - AI 对话 → ``PetInstance.open_chat``
+ - 看看屏幕 → ``OverlayShell.look_at_screen``
+ - 截图提问 → ``OverlayShell.on_screen_capture``
+@@ -29,6 +30,7 @@ from .settings_widgets import SettingRow
+
+ #: 动作 → 给用户的一句说明（行 hint）
+ _ACTION_HINTS = {
++    "voice_chat": "按一次录音，再按一次交给硅基流动识别并自动发送。30 秒超时丢弃，托盘可取消。",
+     "open_chat": "在任意程序前台时按这个组合键，直接打开 AI 对话窗口。",
+     "look_screen": "按一下就让它看一眼当前屏幕并说说看到了什么。",
+     "screen_capture": "按一下进入截图提问（框选区域后发给模型）。",
+@@ -178,7 +180,7 @@ def text_to_sequence(text) -> QKeySequence:
+
+
+ def create_hotkey_controls(dialog) -> None:
+-    """幂等建立三个录入控件（初值取配置；空 = 未设置）。"""
++    """幂等建立录入控件（初值取配置；空 = 未设置）。"""
+     if getattr(dialog, "_hotkey_edits", None):
+         return
+     dialog._hotkey_edits = {}
+@@ -206,7 +208,7 @@ def _row_control(dialog, action: str) -> QWidget:
+
+     clear = QPushButton("清除", holder)
+     clear.setObjectName(f"hotkeyClear_{action}")
+-    clear.setToolTip("取消这个动作的快捷键（不绑也能从右键菜单触发）")
++    clear.setToolTip("取消这个动作的快捷键")
+     layout.addWidget(clear)
+
+     def _remember(_sequence=None) -> None:
+@@ -234,7 +236,7 @@ _UNSUPPORTED_HINT = "（当前系统不支持系统级快捷键：这里可以
+
+
+ def build_hotkey_rows(dialog) -> list[SettingRow]:
+-    """「互动 · 快捷键」一节的行装配（三项）。"""
++    """「互动 · 快捷键」一节的行装配。"""
+     create_hotkey_controls(dialog)
+     supported = is_supported()
+     rows = []
+@@ -252,7 +254,7 @@ def build_hotkey_rows(dialog) -> list[SettingRow]:
+
+
+ def save_hotkey_settings(dialog) -> None:
+-    """写回三个配置键（空串 = 不绑）。真正注册由主进程侧的热键服务负责。"""
++    """写回配置键（空串 = 不绑）。真正注册由主进程侧的热键服务负责。"""
+     values = getattr(dialog, "_hotkey_values", None) or {}
+     for action, key in ACTIONS.items():
+         text = hotkey_spec.normalize(values.get(action, ""))
+diff --git a/pet/settings_search.py b/pet/settings_search.py
+index c3c3642..53fc0c2 100644
+--- a/pet/settings_search.py
++++ b/pet/settings_search.py
+@@ -112,8 +112,8 @@ ROW_ALIASES: dict[str, tuple[str, ...]] = {
+     # ① 新功能的叫法：行标题只写「AI 对话 / 看看屏幕 / 截图提问」，说明里写「组合键」，
+     #    用户张口就是「快捷键」「热键」——整个设置页文本里没有这两个词。三个动作是三
+     #    行，别名必须**全指**：只指一行等于替用户挑了一个动作。
+-    "快捷键": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture"),
+-    "热键": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture"),
++    "快捷键": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture", "hotkey_voice_chat"),
++    "热键": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture", "hotkey_voice_chat"),
+     # ② 「跨屏」说明里的词是「显示器 / 那块屏」，用户说的是「副屏」「多屏」——单字
+     #    「屏」在不收之列（会把「屏幕」类行全灌进来），两个词都指向唯一那张跨屏开关。
+     "副屏": ("cross_screen",),
 diff --git a/pet/tts/__init__.py b/pet/tts/__init__.py
 index 632e823..1888e08 100644
 --- a/pet/tts/__init__.py
@@ -322,10 +541,18 @@ index 75871e2..7c64ac6 100644
  Pillow>=10.3
  keyring>=25
 diff --git a/tests/test_config_schema.py b/tests/test_config_schema.py
-index 1a8730d..fe9053f 100644
+index 1a8730d..c078ebb 100644
 --- a/tests/test_config_schema.py
 +++ b/tests/test_config_schema.py
-@@ -174,6 +174,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
+@@ -92,6 +92,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
+         "hotkey_open_chat",
+         "hotkey_look_screen",
+         "hotkey_screen_capture",
++        "hotkey_voice_chat",
+         "harness_autostart",
+         "harness_launch_target",
+         "idle_low_fps_enabled",
+@@ -174,6 +175,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
          "voice_chime_schedule",
          "voice_chime_show_bubble",
          "voice_chime_show_quote",
@@ -336,8 +563,56 @@ index 1a8730d..fe9053f 100644
          "voice_chime_tts_backend",
          "voice_chime_tts_fallback",
          "festival_birthday",
+diff --git a/tests/test_settings_interaction_tabs.py b/tests/test_settings_interaction_tabs.py
+index 4265093..064bcf0 100644
+--- a/tests/test_settings_interaction_tabs.py
++++ b/tests/test_settings_interaction_tabs.py
+@@ -31,7 +31,7 @@ EXPECTED_TABS = (("click", "点击与音效"), ("self_talk", "自言自语"), ("
+
+ # 每组行各自应该落在哪个标签
+ ROWS_BY_TAB = {
+-    "hotkeys": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture"),
++    "hotkeys": ("hotkey_open_chat", "hotkey_look_screen", "hotkey_screen_capture", "hotkey_voice_chat"),
+     "click": (
+         "mouse_through", "click_sound", "click_sound_pack", "click_sound_volume",
+         "click_sound_preview", "click_balance", "click_self_talk", "click_self_talk_speak",
+diff --git a/tests/test_settings_search_aliases.py b/tests/test_settings_search_aliases.py
+index 7cff659..5e8f9c3 100644
+--- a/tests/test_settings_search_aliases.py
++++ b/tests/test_settings_search_aliases.py
+@@ -288,24 +288,25 @@ def test_alias_reset_defaults_and_excluded_terms_are_documented(tmp_path, monkey
+
+
+ # --------------------------------------------- ②b 用户视角实测的 0 命中词（2026-10-18）
+-def test_hotkey_words_reach_all_three_action_rows(tmp_path, monkeypatch):
+-    """「快捷键 / 热键」→ 三个 `hotkey_*` 行全部进候选。
++def test_hotkey_words_reach_all_action_rows(tmp_path, monkeypatch):
++    """「快捷键 / 热键」→ 四个 `hotkey_*` 行全部进候选。
+
+-    行标题只写三个动作名、说明里写「组合键」，整份设置页没有「快捷键」「热键」
+-    这两个词，于是用户视角实测 0 命中。三个动作是三行，别名必须**全指**：只指一行
++    行标题只写动作名、说明里写「组合键」，整份设置页没有「快捷键」「热键」
++    这两个词，于是用户视角实测 0 命中。每个动作占一行，别名必须**全指**：只指一行
+     等于替用户挑了一个动作。首条命中是行序第一项（AI 对话），与右键菜单的顺序一致。
+     """
+     expected = [
+         "settingRow_hotkey_open_chat",
+         "settingRow_hotkey_look_screen",
+         "settingRow_hotkey_screen_capture",
++        "settingRow_hotkey_voice_chat",
+     ]
+     dialog = _dialog(tmp_path, monkeypatch)
+     try:
+         for query in ("快捷键", "热键", "全局快捷键在哪"):
+             assert _keys(_matches(dialog, query)) == expected, query
+             assert _search(dialog, query).objectName() == expected[0]
+-            assert dialog.search_status.text() == "1/3 · AI 对话"
++            assert dialog.search_status.text() == "1/4 · AI 对话"
+     finally:
+         dialog.close()
+
 diff --git a/tests/test_voice_chime.py b/tests/test_voice_chime.py
-index 270fe27..6089b9f 100644
+index 270fe27..c479c4f 100644
 --- a/tests/test_voice_chime.py
 +++ b/tests/test_voice_chime.py
 @@ -67,6 +67,8 @@ def test_default_chime_config_has_all_flat_keys():
@@ -353,7 +628,7 @@ index 270fe27..6089b9f 100644
      assert cfg["voice_chime_enabled"] is False  # 默认关闭：主动打扰型功能，用户显式开启
      assert cfg["voice_chime_tts_backend"] == DEFAULT_BACKEND  # 默认后端免凭据，开箱即有声
      assert cfg["voice_chime_volume"] == DEFAULT_VOLUME
-+    assert cfg["voice_chime_qwen_voice"] == "Serena"
++    assert cfg["voice_chime_qwen_voice"] == "Maia"
 +    assert cfg["voice_chime_silicon_voice"] == "claire"
      assert cfg["voice_chime_show_bubble"] is DEFAULT_SHOW_BUBBLE
      assert cfg["voice_chime_show_quote"] is DEFAULT_SHOW_QUOTE
