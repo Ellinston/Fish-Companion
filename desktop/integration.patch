@@ -1,0 +1,360 @@
+diff --git a/pet/app.py b/pet/app.py
+index dd55898..7695503 100644
+--- a/pet/app.py
++++ b/pet/app.py
+@@ -1171,6 +1171,8 @@ class PetInstance:
+         """
+         if not self.enable_chat or not str(reply or "").strip():
+             return
++        from .fish_speech import notify_screen
++        notify_screen(reply)
+         if self.chat_window is not None and hasattr(self.chat_window, "append_look_sync"):
+             self.chat_window.append_look_sync(user_text, reply)
+             return
+@@ -1182,7 +1184,9 @@ class PetInstance:
+             # ``character`` 是每宠键：会话按角色隔离，读主配置会稳定拿到出厂默认
+             # 角色，slot≠0 的宠聊天就串到默认角色的会话里（同族缺陷：进程级服务
+             # 读每宠键）。身份统一经 ``_identity_config()`` 取当前呈现身份。
+-            character_id = str(self._identity_config().get(
++            resolve = getattr(getattr(self, "shell", None), "_identity_config", None)
++            identity = resolve() if callable(resolve) and getattr(self, "slot_id", None) in (None, 0) else self.config
++            character_id = str(identity.get(
+                 "character", catalog.DEFAULT_CHARACTER))
+             sessions = store.list(character_id)
+             if sessions:
+@@ -1670,6 +1674,17 @@ class AppShell:
+             and self.config.get("todo_reminder_speak", False)
+         )
+
++    def _reply_voice_wanted(self):
++        return getattr(self, "_enable_chat", False) and any(
++            self.config.get(key, False) is True
++            for key in ("chat_reply_voice_enabled", "screen_reply_voice_enabled")
++        )
++
++    def _stop_reply_voice(self):
++        if getattr(self, "_reply_voice", None) is not None:
++            self._reply_voice.stop()
++            self._reply_voice = None
++
+     def _chime_wanted(self) -> bool:
+         # 报时自身开启，或节日语音 / 点击自言自语朗读 / 抽签语音 / 待办语音播报需要
+         # 这条音频通道（五者共用一套合成与播放，因此"通道是否存在"取决于其中之一
+@@ -1680,6 +1695,7 @@ class AppShell:
+             or self._self_talk_speak_wanted()
+             or self._divination_speak_wanted()
+             or self._todo_speak_wanted()
++            or self._reply_voice_wanted()
+         )
+
+     def _ensure_chime_service(self):
+@@ -1831,6 +1847,13 @@ class AppShell:
+
+     def _sync_chime_service(self) -> None:
+         """按配置启停语音报时服务；关闭时释放服务对象。"""
++        if self._reply_voice_wanted():
++            if getattr(self, "_reply_voice", None) is None:
++                from .fish_speech import ReplyReader
++                self._reply_voice = ReplyReader(self)
++                self._reply_voice.start()
++        else:
++            self._stop_reply_voice()
+         if self._chime_wanted():
+             service = self._ensure_chime_service()
+             if service.is_running():
+@@ -2978,6 +3001,7 @@ class AppShell:
+             _ChatService = None
+         if _ChatService is not None:
+             try:
++                self._stop_reply_voice()
+                 _ChatService.unregister_global_finished(self._on_global_chat_finished)
+             except Exception:
+                 logging.exception("退出时注销全局聊天订阅失败")
+@@ -3140,6 +3164,7 @@ class AppShell:
+                 shell._settings_child_active = False
+                 try:
+                     from .chat.service import ChatService as _ChatService
++                    shell._stop_reply_voice()
+                     _ChatService.unregister_global_finished(shell._on_global_chat_finished)
+                 except Exception:
+                     pass
+diff --git a/pet/chat/modern_styles.qss b/pet/chat/modern_styles.qss
+index 59df73a..ea3a004 100644
+--- a/pet/chat/modern_styles.qss
++++ b/pet/chat/modern_styles.qss
+@@ -127,6 +127,14 @@ QToolButton#composer-attach-button {
+     color: #252a32;
+ }
+ QToolButton#composer-attach-button:hover { background: #f0f2f5; }
++QFrame#composer-toolbar QPushButton {
++    color: #245bb5; background: #edf3ff; border: 1px solid transparent;
++    min-height: 26px; padding: 0 10px; border-radius: 13px; font-size: 12px;
++}
++QFrame#composer-toolbar QPushButton:hover { background: #dfebff; }
++QFrame#composer-toolbar QPushButton:focus { border-color: @ACCENT@; }
++QFrame#composer-toolbar QPushButton:pressed { background: #cddfff; }
++QFrame#composer-toolbar QPushButton:disabled { color: #6c7380; background: #f0f2f5; }
+ QToolButton#send-button {
+     width: 34px; height: 34px; border: none; border-radius: 17px;
+     color: #ffffff; background: @ACCENT@;
+diff --git a/pet/chat/widgets.py b/pet/chat/widgets.py
+index 09e1550..3ed12e9 100644
+--- a/pet/chat/widgets.py
++++ b/pet/chat/widgets.py
+@@ -901,6 +901,9 @@ class ChatComposer(QFrame):
+         self.attach_button.clicked.connect(self.choose_attachments)
+         self.mode_button = None
+         footer.addWidget(self.attach_button)
++        from .fish_dictation import Dictation
++        self.dictation = Dictation(self)
++        footer.addWidget(self.dictation.button)
+         self.hint = QLabel("内容会保存到当前角色的本地会话")
+         self.hint.setObjectName("composer-hint")
+         footer.addWidget(self.hint)
+@@ -1091,6 +1094,7 @@ class ChatWindow(QDialog):
+         self.settings = config.chat_settings()
+         self.prompt_builder = PromptBuilder(Path(__file__).resolve().parents[2] / "assets" / "characters")
+         self.store = SessionStore(config.dir, getattr(config, "instance_id", ""))
++        self._deferred_looks = []
+         self.session = self._get_session()
+         self.service = ChatService(parent=self)
+         self.pet_link = PetChatLink(pet_window)
+@@ -1703,6 +1707,9 @@ class ChatWindow(QDialog):
+         self.avatar_label.setText(_initial(self.character_id))
+
+     def _load(self) -> None:
++        if getattr(self, "_dictation_session", None) != self.session.session_id:
++            self.composer.dictation.cancel()
++            self._dictation_session = self.session.session_id
+         self._clear_message_rows()
+         for message in self.session.messages:
+             bubble = self._add(message.role, message.content)
+@@ -1959,6 +1966,7 @@ class ChatWindow(QDialog):
+         self._refresh_sessions()
+
+     def new_session(self) -> None:
++        self.composer.dictation.cancel()
+         if self.service.busy:
+             self._active_request_id = None
+             self.service.stop()
+@@ -2008,6 +2016,7 @@ class ChatWindow(QDialog):
+         if current_deleted:
+             # 幻影消息防护（审查 DS-M6）：删除当前会话前先停打字机并丢弃
+             # 未排空的输出——否则残活的逐字排空会把上轮回复写进新加载的会话
++            self._deferred_looks.clear()
+             self._reset()
+             remaining = self.store.list(self.character_id)
+             self.session = remaining[0] if remaining else self._new_session()
+@@ -2020,6 +2029,8 @@ class ChatWindow(QDialog):
+         return True
+
+     def clear_session(self) -> None:
++        self.composer.dictation.cancel()
++        self._deferred_looks.clear()
+         if self.service.busy:
+             self._active_request_id = None
+             self.service.stop()
+@@ -2030,9 +2041,10 @@ class ChatWindow(QDialog):
+         self._reset()
+
+     def append_look_sync(self, user_text: str, reply: str) -> None:
+-        """「看看屏幕」的问答同步进当前会话，之后可在聊天历史里回看。
+-        正在生成回答时不插入，避免与在飞请求的流式输出交错。"""
+-        if self.service.busy:
++        """打字机排空前暂存识屏问答，避免刷新气泡打断当前回复。"""
++        if self._active_request_id is not None:
++            self._deferred_looks.append((self.session.session_id, user_text, reply))
++            del self._deferred_looks[:-8]
+             return
+         synced, absorbed = self.store.append_messages(
+             self.session, [ChatMessage("user", user_text), ChatMessage("assistant", reply)]
+@@ -2092,6 +2104,7 @@ class ChatWindow(QDialog):
+         if attachment_context:
+             request_text += "\n\n" + attachment_context
+         self.input.clear()
++        self.composer.dictation.cancel()
+         self.composer.clear_attachments()
+         # 陈旧快照防护（DS-M7 → R3 P1 硬修）：原子「读-追加-提交」，
+         # 另一前端在本窗打开期间的写入不会被覆盖
+@@ -2349,6 +2362,10 @@ class ChatWindow(QDialog):
+         self.status_dot.setProperty("state", "ready")
+         self.composer.set_busy(False)
+         self._refresh_status_style()
++        pending, self._deferred_looks = self._deferred_looks, []
++        for session_id, question, answer in pending:
++            if session_id == self.session.session_id:
++                self.append_look_sync(question, answer)
+
+     def _refresh_status_style(self) -> None:
+         self.status_dot.style().unpolish(self.status_dot)
+diff --git a/pet/config.py b/pet/config.py
+index 6f85d0a..bf566b1 100644
+--- a/pet/config.py
++++ b/pet/config.py
+@@ -1278,7 +1278,11 @@ class Config:
+             # 声音——mimo / doubao 都要用户自备 API Key，拿它们当默认等于新装即静音；
+             # edge 不需要任何凭据，且失败照走既有自动回退。只改仓库默认值，不动任何人
+             # 本机 config.json 里的显式取值。
+-            "voice_chime_tts_backend": "edge",  # edge / mimo / sapi / doubao
++            "chat_reply_voice_enabled": False,
++            "screen_reply_voice_enabled": False,
++            "voice_chime_qwen_voice": "Serena",
++            "voice_chime_silicon_voice": "claire",
++            "voice_chime_tts_backend": "edge",
+             "voice_chime_tts_fallback": True,  # 主后端失败自动回退 edge
+             "voice_chime_mimo_model": "mimo-v2.5-tts",  # 或 mimo-v2.5-tts-voicedesign
+             "voice_chime_mimo_voice": "冰糖",  # 内置音色 id（中文名即 id）
+@@ -1564,6 +1568,10 @@ class Config:
+             "voice_chime_show_quote",
+             "voice_chime_custom_quotes_zh",
+             "voice_chime_custom_quotes_en",
++            "chat_reply_voice_enabled",
++            "screen_reply_voice_enabled",
++            "voice_chime_qwen_voice",
++            "voice_chime_silicon_voice",
+             "voice_chime_tts_backend",
+             "voice_chime_tts_fallback",
+             "voice_chime_mimo_model",
+diff --git a/pet/screen_capture/ask_dialog.py b/pet/screen_capture/ask_dialog.py
+index a20055c..100dc7e 100644
+--- a/pet/screen_capture/ask_dialog.py
++++ b/pet/screen_capture/ask_dialog.py
+@@ -382,6 +382,8 @@ class ScreenAskDialog(QFrame):
+         self._set_status("")
+         text = str(reply or "").strip()
+         self._append_bubble(text or "（模型没说话，再试一次？）", "assistant")
++        from ..fish_speech import notify_screen
++        notify_screen(text)
+
+     def _on_error(self, gen: int, reason: str) -> None:
+         if gen != self._gen:
+diff --git a/pet/tts/__init__.py b/pet/tts/__init__.py
+index 632e823..1888e08 100644
+--- a/pet/tts/__init__.py
++++ b/pet/tts/__init__.py
+@@ -22,7 +22,7 @@ from .base import (
+     secret_fields,
+     unregister,
+ )
+-from . import doubao, edge, mimo, sapi  # noqa: F401 —— import 即注册（edge 在前 = 默认后备；sapi 为离线本地后端）
++from . import doubao, edge, mimo, sapi, fish_cloud  # noqa: F401 —— import 即注册
+
+ __all__ = [
+     "FIELD_KINDS",
+diff --git a/pet/voice_chime_service.py b/pet/voice_chime_service.py
+index a651b64..fc3a9f2 100644
+--- a/pet/voice_chime_service.py
++++ b/pet/voice_chime_service.py
+@@ -1642,7 +1642,9 @@ class VoiceChimeService:
+         return False
+
+     def _notify_missing_tts(self) -> None:
+-        msg = missing_dependency_hint()
++        provider = tts.get(self._cfg.get("backend", ""))
++        msg = (provider.unavailable_message if provider and provider.id in ("qwen", "silicon")
++               else missing_dependency_hint())
+         logger.warning(msg)
+         self._bubble(msg)
+
+diff --git a/pet/voice_chime_settings.py b/pet/voice_chime_settings.py
+index 72313f5..7b90428 100644
+--- a/pet/voice_chime_settings.py
++++ b/pet/voice_chime_settings.py
+@@ -90,6 +90,11 @@ class VoiceChimeSettingsPage(QWidget):
+         self.enabled_check = ToggleSwitch(self)
+         self.enabled_check.setChecked(bool(self.config.get("voice_chime_enabled", False)))
+
++        self.chat_voice = ToggleSwitch(self)
++        self.chat_voice.setChecked(self.config.get("chat_reply_voice_enabled", False) is True)
++        self.screen_voice = ToggleSwitch(self)
++        self.screen_voice.setChecked(self.config.get("screen_reply_voice_enabled", False) is True)
++
+         # ---- 调度 ----
+         self.schedule_select = ModernSelect(self, width=170)
+         for key in SCHEDULE_KEYS:
+@@ -183,6 +188,10 @@ class VoiceChimeSettingsPage(QWidget):
+             SettingsSection(
+                 "基础设置",
+                 [
++                    SettingRow("chat_reply_voice_enabled", "朗读聊天回复",
++                               "将回答交给下方语音引擎，最多读 240 字。私密对话请关闭自动回退。", self.chat_voice),
++                    SettingRow("screen_reply_voice_enabled", "朗读识屏回复",
++                               "把看屏和截图问答的回复交给语音引擎。免打扰时静音。", self.screen_voice),
+                     SettingRow("voice_chime_enabled", "启用语音报时", "到点念一句时间。免打扰期间不出声，气泡照旧攒着。", self.enabled_check),
+                     SettingRow("voice_chime_schedule", "报时频率", "多久报一次。", self.schedule_select),
+                     SettingRow("voice_chime_custom_times", "自定义时间点", "选了「自定义时间点」才生效。", self.custom_edit),
+@@ -198,13 +207,13 @@ class VoiceChimeSettingsPage(QWidget):
+                     SettingRow(
+                         "voice_chime_tts_backend",
+                         "语音引擎",
+-                        "报时用哪套语音，它的参数就在下面。",
++                        "朗读和报时共用。听写使用硅基流动的凭据。",
+                         self.backend_select,
+                     ),
+                     SettingRow(
+                         "voice_chime_tts_fallback",
+                         "失败自动回退",
+-                        "这套不行就换下一套，都不行只出气泡。",
++                        "合成失败时，允许将文字转交备用引擎。",
+                         self.fallback_check,
+                     ),
+                     *provider_rows,
+@@ -443,6 +452,8 @@ class VoiceChimeSettingsPage(QWidget):
+         """把控件值合并写回 config（含各后端的字段键；凭据只进钥匙串）。"""
+         if self.config is None:
+             return
++        self.config.set("chat_reply_voice_enabled", self.chat_voice.isChecked())
++        self.config.set("screen_reply_voice_enabled", self.screen_voice.isChecked())
+         self.config.set("voice_chime_enabled", self.enabled_check.isChecked())
+         self.config.set("voice_chime_schedule", self.schedule_select.currentData() or "hourly")
+         self.config.set("voice_chime_custom_times", self.custom_edit.text().strip())
+diff --git a/requirements.txt b/requirements.txt
+index 75871e2..7c64ac6 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -3,6 +3,8 @@
+ # Windows 同版实测引用差为 0，不受影响，所以只在 Linux 封顶。
+ PySide6>=6.5,<6.12; sys_platform == "linux"
+ PySide6>=6.5; sys_platform != "linux"
++# Chat dictation uses QAudioSource from QtMultimedia.
++PySide6-Addons>=6.5
+ imageio-ffmpeg>=0.6
+ Pillow>=10.3
+ keyring>=25
+diff --git a/tests/test_config_schema.py b/tests/test_config_schema.py
+index 1a8730d..fe9053f 100644
+--- a/tests/test_config_schema.py
++++ b/tests/test_config_schema.py
+@@ -174,6 +174,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
+         "voice_chime_schedule",
+         "voice_chime_show_bubble",
+         "voice_chime_show_quote",
++        "chat_reply_voice_enabled",
++        "screen_reply_voice_enabled",
++        "voice_chime_qwen_voice",
++        "voice_chime_silicon_voice",
+         "voice_chime_tts_backend",
+         "voice_chime_tts_fallback",
+         "festival_birthday",
+diff --git a/tests/test_voice_chime.py b/tests/test_voice_chime.py
+index 270fe27..6089b9f 100644
+--- a/tests/test_voice_chime.py
++++ b/tests/test_voice_chime.py
+@@ -67,6 +67,8 @@ def test_default_chime_config_has_all_flat_keys():
+         "voice_chime_custom_quotes_en",
+         "voice_chime_tts_backend",
+         "voice_chime_tts_fallback",
++        "voice_chime_qwen_voice",
++        "voice_chime_silicon_voice",
+         "voice_chime_voice",
+         "voice_chime_rate",
+         "voice_chime_pitch",
+@@ -82,6 +84,8 @@ def test_default_chime_config_has_all_flat_keys():
+     assert cfg["voice_chime_enabled"] is False  # 默认关闭：主动打扰型功能，用户显式开启
+     assert cfg["voice_chime_tts_backend"] == DEFAULT_BACKEND  # 默认后端免凭据，开箱即有声
+     assert cfg["voice_chime_volume"] == DEFAULT_VOLUME
++    assert cfg["voice_chime_qwen_voice"] == "Serena"
++    assert cfg["voice_chime_silicon_voice"] == "claire"
+     assert cfg["voice_chime_show_bubble"] is DEFAULT_SHOW_BUBBLE
+     assert cfg["voice_chime_show_quote"] is DEFAULT_SHOW_QUOTE
+     assert cfg["voice_chime_custom_quotes_zh"] == ""  # 默认留空 → 回退内置中文库

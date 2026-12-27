@@ -1,0 +1,5 @@
+*.patch text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+LICENSE.upstream text eol=lf

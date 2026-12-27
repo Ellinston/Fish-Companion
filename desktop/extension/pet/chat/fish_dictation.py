@@ -1,0 +1,167 @@
+"""Explicit start/stop dictation for the desktop composer. No background listener."""
+from __future__ import annotations
+
+import io
+import threading
+import wave
+
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import QPushButton, QToolTip
+
+from .. import tts_secrets
+from ..tts.fish_cloud import SILICON_REF, transcribe
+
+LIMIT_SECONDS = 30
+TIP = "按 F4 开始，再按一次将录音发往硅基流动听写。Esc 取消，最长 30 秒。"
+
+
+def encode_wav(pcm, rate):
+    if len(pcm) < rate // 5:
+        raise ValueError("录音过短，请检查麦克风。")
+    data = io.BytesIO()
+    with wave.open(data, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(rate)
+        writer.writeframes(pcm[:rate * 2 * LIMIT_SECONDS])
+    return data.getvalue()
+
+
+class Dictation(QObject):
+    done = Signal(int, str, str)
+
+    def __init__(self, composer):
+        super().__init__(composer)
+        self.editor = composer.input
+        self.button = QPushButton("听写 F4", composer)
+        self.button.setAutoDefault(False)
+        self.button.setToolTip(TIP)
+        self.button.setAccessibleName("语音听写 F4")
+        self.button.setAccessibleDescription(TIP)
+        self.button.clicked.connect(self.toggle)
+        self.shortcut = QShortcut(QKeySequence("F4"), composer)
+        self.shortcut.setAutoRepeat(False)
+        self.shortcut.activated.connect(self.toggle)
+        self.escape = QShortcut(QKeySequence("Escape"), composer)
+        self.escape.activated.connect(self.cancel)
+        self.escape.setEnabled(False)
+        self.timer = QTimer(self, singleShot=True)
+        self.timer.timeout.connect(self.cancel)
+        self.done.connect(self._finish, Qt.ConnectionType.QueuedConnection)
+        self.source = self.device = None
+        self.waiting = False
+        self.generation = 0
+        self.data = bytearray()
+        composer.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Hide:
+            self.cancel()
+        return False
+
+    def _notice(self, text):
+        self.button.setToolTip(text)
+        if self.button.isVisible():
+            QToolTip.showText(self.button.mapToGlobal(self.button.rect().topLeft()), text, self.button)
+
+    def toggle(self):
+        if self.waiting:
+            return
+        key = tts_secrets.get(SILICON_REF)
+        if not key:
+            self.cancel()
+            self._notice("请在设置 → 语音填写硅基流动密钥，或用 Win+H 听写。")
+            return
+        if self.source is None:
+            try:
+                self._start()
+            except Exception:
+                self.cancel()
+                self._notice("无法启动录音，请检查麦克风或系统权限。")
+            return
+        try:
+            self._drain()
+            wav = encode_wav(self.data, self.rate)
+        except (ValueError, RuntimeError):
+            self.cancel()
+            self._notice("没有录到足够的声音，请再试一次。")
+            return
+        self._release()
+        generation = self.generation
+        self.waiting = True
+        self.button.setText("识别中…")
+        self.button.setEnabled(False)
+        self.button.setToolTip("Esc 放弃本次结果。")
+
+        def recognize():
+            try:
+                result = transcribe(wav, key), ""
+            except Exception:
+                result = "", "听写失败，请检查网络、硅基流动密钥和额度。"
+            try:
+                self.done.emit(generation, *result)
+            except RuntimeError:
+                pass  # The window has already been destroyed.
+
+        threading.Thread(target=recognize, daemon=True, name="fish-dictate").start()
+
+    def _start(self):
+        from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+
+        mic = QMediaDevices.defaultAudioInput()
+        fmt = QAudioFormat()
+        fmt.setChannelCount(1)
+        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        for rate in (16000, 48000, 44100):
+            fmt.setSampleRate(rate)
+            if mic.isFormatSupported(fmt):
+                break
+        else:
+            raise RuntimeError("No compatible input")
+        self.rate = rate
+        self.source = QAudioSource(mic, fmt, self)
+        self.device = self.source.start()
+        if self.device is None:
+            raise RuntimeError("Cannot open microphone")
+        self.device.readyRead.connect(self._drain)
+        self.button.setText("录音中 · F4 转写")
+        self.button.setToolTip("再按 F4 上传到硅基流动听写，Esc 或 30 秒超时丢弃。")
+        self.escape.setEnabled(True)
+        self.timer.start(LIMIT_SECONDS * 1000)
+
+    def _drain(self):
+        if self.device is not None:
+            available = self.rate * LIMIT_SECONDS * 2 - len(self.data)
+            self.data.extend(bytes(self.device.readAll())[:available])
+
+    def _release(self):
+        self.timer.stop()
+        self.device = None
+        if self.source is not None:
+            self.source.stop()
+            self.source.deleteLater()
+            self.source = None
+        self.data.clear()
+
+    def cancel(self):
+        self.generation += 1
+        self._release()
+        self.waiting = False
+        self.escape.setEnabled(False)
+        self.button.setEnabled(True)
+        self.button.setText("听写 F4")
+        self.button.setToolTip(TIP)
+
+    def _finish(self, generation, text, error):
+        if generation != self.generation or not self.waiting:
+            return
+        self.cancel()
+        if error:
+            self._notice(error)
+        else:
+            cursor = self.editor.textCursor()
+            cursor.clearSelection()
+            cursor.insertText(text)
+            self.editor.setTextCursor(cursor)
+            self.editor.setFocus()
