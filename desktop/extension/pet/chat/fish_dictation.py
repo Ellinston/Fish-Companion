@@ -12,6 +12,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QPushButton, QToolTip
 
 from .. import tts_secrets
+from ..fish_mic import MicUnavailable, audio_format, device_key, select_input
 from ..tts.fish_cloud import SILICON_REF, transcribe
 
 LIMIT_SECONDS = 30
@@ -34,8 +35,10 @@ class SpeechInput(QObject):
     done = Signal(int, str, str)
     _recorders = weakref.WeakSet()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, config=None):
         super().__init__(parent)
+        self.config = config
+        self.inputs = None
         self._recorders.add(self)
         self.deadline = 0.0
         self.timer = QTimer(self, singleShot=True)
@@ -67,9 +70,15 @@ class SpeechInput(QObject):
         if self.source is None:
             try:
                 self._start()
+            except MicUnavailable as exc:
+                self.cancel()
+                self._notice(str(exc))
             except Exception:
                 self.cancel()
                 self._notice("无法启动录音，请检查麦克风或系统权限。")
+            return
+        self._check_device()
+        if self.source is None:
             return
         try:
             self._drain()
@@ -99,19 +108,16 @@ class SpeechInput(QObject):
         threading.Thread(target=recognize, daemon=True, name="fish-dictate").start()
 
     def _start(self):
-        from PySide6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
+        from PySide6.QtMultimedia import QAudioSource, QMediaDevices
 
-        mic = QMediaDevices.defaultAudioInput()
-        fmt = QAudioFormat()
-        fmt.setChannelCount(1)
-        fmt.setSampleFormat(QAudioFormat.SampleFormat.Int16)
-        for rate in (16000, 48000, 44100):
-            fmt.setSampleRate(rate)
-            if mic.isFormatSupported(fmt):
-                break
-        else:
-            raise RuntimeError("No compatible input")
-        self.rate = rate
+        choice = self.config.get("voice_input_device", "auto") if self.config is not None else "auto"
+        mic = select_input(choice)
+        fmt = audio_format(mic)
+        self.mic_name = mic.description()
+        self.mic_key = device_key(mic)
+        self.inputs = QMediaDevices(self)
+        self.inputs.audioInputsChanged.connect(self._check_device)
+        self.rate = fmt.sampleRate()
         self.source = QAudioSource(mic, fmt, self)
         self.device = self.source.start()
         if self.device is None:
@@ -120,6 +126,13 @@ class SpeechInput(QObject):
         self.deadline = monotonic() + LIMIT_SECONDS
         self._recording()
         self.timer.start(LIMIT_SECONDS * 1000)
+
+    def _check_device(self):
+        if self.inputs is not None and not any(
+            device_key(item) == self.mic_key for item in self.inputs.audioInputs()
+        ):
+            self.cancel()
+            self._notice("麦克风已断开，录音已丢弃。请重新开始。")
 
     def _drain(self):
         if self.device is not None:
@@ -130,6 +143,9 @@ class SpeechInput(QObject):
         self.deadline = 0.0
         self.timer.stop()
         self.device = None
+        if self.inputs is not None:
+            self.inputs.deleteLater()
+            self.inputs = None
         if self.source is not None:
             self.source.stop()
             self.source.deleteLater()
@@ -152,8 +168,8 @@ class SpeechInput(QObject):
 
 
 class Dictation(SpeechInput):
-    def __init__(self, composer):
-        super().__init__(composer)
+    def __init__(self, composer, config=None):
+        super().__init__(composer, config=config)
         self.editor = composer.input
         self.button = QPushButton("听写 F4", composer)
         self.button.setAutoDefault(False)

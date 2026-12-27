@@ -154,15 +154,24 @@ index 59df73a..ea3a004 100644
      width: 34px; height: 34px; border: none; border-radius: 17px;
      color: #ffffff; background: @ACCENT@;
 diff --git a/pet/chat/widgets.py b/pet/chat/widgets.py
-index 09e1550..3ed12e9 100644
+index 09e1550..0d1f7b2 100644
 --- a/pet/chat/widgets.py
 +++ b/pet/chat/widgets.py
+@@ -864,7 +864,7 @@ class ChatComposer(QFrame):
+     send_requested = Signal()
+     notice = Signal(str)  # 附件超限等需要明确提示用户的事件
+
+-    def __init__(self, parent=None):
++    def __init__(self, parent=None, *, config=None):
+         super().__init__(parent)
+         self.setObjectName("chat-composer")
+         self.setAcceptDrops(True)
 @@ -901,6 +901,9 @@ class ChatComposer(QFrame):
          self.attach_button.clicked.connect(self.choose_attachments)
          self.mode_button = None
          footer.addWidget(self.attach_button)
 +        from .fish_dictation import Dictation
-+        self.dictation = Dictation(self)
++        self.dictation = Dictation(self, config)
 +        footer.addWidget(self.dictation.button)
          self.hint = QLabel("内容会保存到当前角色的本地会话")
          self.hint.setObjectName("composer-hint")
@@ -175,6 +184,15 @@ index 09e1550..3ed12e9 100644
          self.session = self._get_session()
          self.service = ChatService(parent=self)
          self.pet_link = PetChatLink(pet_window)
+@@ -1483,7 +1487,7 @@ class ChatWindow(QDialog):
+         composer_card_layout = QVBoxLayout(self.composer_card)
+         self.composer_card_layout = composer_card_layout
+         composer_card_layout.setContentsMargins(76, 8, 76, 20)
+-        self.composer = ChatComposer(self.composer_card)
++        self.composer = ChatComposer(self.composer_card, config=self.config)
+         shadow = QGraphicsDropShadowEffect(self.composer)
+         shadow.setBlurRadius(22)
+         shadow.setOffset(0, 5)
 @@ -1703,6 +1707,9 @@ class ChatWindow(QDialog):
          self.avatar_label.setText(_initial(self.character_id))
 
@@ -244,14 +262,15 @@ index 09e1550..3ed12e9 100644
      def _refresh_status_style(self) -> None:
          self.status_dot.style().unpolish(self.status_dot)
 diff --git a/pet/config.py b/pet/config.py
-index 6f85d0a..7bddc06 100644
+index 6f85d0a..c5eb89a 100644
 --- a/pet/config.py
 +++ b/pet/config.py
-@@ -1278,7 +1278,11 @@ class Config:
+@@ -1278,7 +1278,12 @@ class Config:
              # 声音——mimo / doubao 都要用户自备 API Key，拿它们当默认等于新装即静音；
              # edge 不需要任何凭据，且失败照走既有自动回退。只改仓库默认值，不动任何人
              # 本机 config.json 里的显式取值。
 -            "voice_chime_tts_backend": "edge",  # edge / mimo / sapi / doubao
++            "voice_input_device": "auto",
 +            "chat_reply_voice_enabled": False,
 +            "screen_reply_voice_enabled": False,
 +            "voice_chime_qwen_voice": "Maia",
@@ -260,7 +279,7 @@ index 6f85d0a..7bddc06 100644
              "voice_chime_tts_fallback": True,  # 主后端失败自动回退 edge
              "voice_chime_mimo_model": "mimo-v2.5-tts",  # 或 mimo-v2.5-tts-voicedesign
              "voice_chime_mimo_voice": "冰糖",  # 内置音色 id（中文名即 id）
-@@ -1322,11 +1326,12 @@ class Config:
+@@ -1322,11 +1327,12 @@ class Config:
              # 把城市名报出来，与其猜一个大概率不对的城市，不如给一句可执行的引导
              # （"还没选天气城市：右键菜单 → 天气城市 → 添加城市…"）。
              # 全局快捷键（进程级，不随每宠不同）：空串 = 未绑定。
@@ -274,10 +293,11 @@ index 6f85d0a..7bddc06 100644
              "weather_enabled": True,  # 天气功能总开关
              "weather_city": "",  # 当前城市（空 = 还没选，菜单会引导去添加）
              "weather_city_list": [],  # 城市清单（全局，上限 12，见 weather.MAX_CITIES）
-@@ -1564,6 +1569,10 @@ class Config:
+@@ -1564,6 +1570,11 @@ class Config:
              "voice_chime_show_quote",
              "voice_chime_custom_quotes_zh",
              "voice_chime_custom_quotes_en",
++            "voice_input_device",
 +            "chat_reply_voice_enabled",
 +            "screen_reply_voice_enabled",
 +            "voice_chime_qwen_voice",
@@ -285,7 +305,7 @@ index 6f85d0a..7bddc06 100644
              "voice_chime_tts_backend",
              "voice_chime_tts_fallback",
              "voice_chime_mimo_model",
-@@ -1620,6 +1629,7 @@ class Config:
+@@ -1620,6 +1631,7 @@ class Config:
              "hotkey_open_chat",
              "hotkey_look_screen",
              "hotkey_screen_capture",
@@ -293,7 +313,7 @@ index 6f85d0a..7bddc06 100644
          ):
              if key not in raw:
                  continue
-@@ -1942,7 +1952,7 @@ class Config:
+@@ -1942,7 +1954,7 @@ class Config:
          # 归一化放在这里而不是只靠设置页，是因为配置文件可能被手改。
          from . import hotkey_spec as _hotkey_spec
          for _hotkey_key in ("hotkey_open_chat", "hotkey_look_screen",
@@ -476,13 +496,23 @@ index a651b64..fc3a9f2 100644
          self._bubble(msg)
 
 diff --git a/pet/voice_chime_settings.py b/pet/voice_chime_settings.py
-index 72313f5..7b90428 100644
+index 72313f5..08ea9a9 100644
 --- a/pet/voice_chime_settings.py
 +++ b/pet/voice_chime_settings.py
-@@ -90,6 +90,11 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -49,6 +49,7 @@ from .modern_settings_dialog import (
+     ToggleSwitch,
+ )
+ from .settings_widgets import ModernSelect
++from .fish_mic import MicControls
+ from .voice_chime import (
+     DEFAULT_BACKEND,
+     DEFAULT_SHOW_BUBBLE,
+@@ -90,6 +91,13 @@ class VoiceChimeSettingsPage(QWidget):
          self.enabled_check = ToggleSwitch(self)
          self.enabled_check.setChecked(bool(self.config.get("voice_chime_enabled", False)))
 
++        self.mic = MicControls(self.config, self)
++        self.mic_row = SettingRow("voice_input_device", "语音输入 · 麦克风", "", self.mic, self, stacked=True)
 +        self.chat_voice = ToggleSwitch(self)
 +        self.chat_voice.setChecked(self.config.get("chat_reply_voice_enabled", False) is True)
 +        self.screen_voice = ToggleSwitch(self)
@@ -491,10 +521,11 @@ index 72313f5..7b90428 100644
          # ---- 调度 ----
          self.schedule_select = ModernSelect(self, width=170)
          for key in SCHEDULE_KEYS:
-@@ -183,6 +188,10 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -183,6 +191,11 @@ class VoiceChimeSettingsPage(QWidget):
              SettingsSection(
                  "基础设置",
                  [
++                    self.mic_row,
 +                    SettingRow("chat_reply_voice_enabled", "朗读聊天回复",
 +                               "将回答交给下方语音引擎，最多读 240 字。私密对话请关闭自动回退。", self.chat_voice),
 +                    SettingRow("screen_reply_voice_enabled", "朗读识屏回复",
@@ -502,12 +533,12 @@ index 72313f5..7b90428 100644
                      SettingRow("voice_chime_enabled", "启用语音报时", "到点念一句时间。免打扰期间不出声，气泡照旧攒着。", self.enabled_check),
                      SettingRow("voice_chime_schedule", "报时频率", "多久报一次。", self.schedule_select),
                      SettingRow("voice_chime_custom_times", "自定义时间点", "选了「自定义时间点」才生效。", self.custom_edit),
-@@ -198,13 +207,13 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -198,13 +211,13 @@ class VoiceChimeSettingsPage(QWidget):
                      SettingRow(
                          "voice_chime_tts_backend",
                          "语音引擎",
 -                        "报时用哪套语音，它的参数就在下面。",
-+                        "朗读和报时共用。听写使用硅基流动的凭据。",
++                        "只选择朗读和报时音色。硅基流动听写无需启用其他朗读引擎。",
                          self.backend_select,
                      ),
                      SettingRow(
@@ -518,10 +549,25 @@ index 72313f5..7b90428 100644
                          self.fallback_check,
                      ),
                      *provider_rows,
-@@ -443,6 +452,8 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -426,7 +439,12 @@ class VoiceChimeSettingsPage(QWidget):
+                 row = self._field_rows.get((provider.id, spec.name))
+                 if row is None:
+                     continue
+-                row.hint_label.setText(f"{spec.hint} · {self._secret_state(spec)}")
++                state = self._secret_state(spec)
++                row.hint_label.setText(f"{spec.hint} · {state}")
++                if provider.id == "silicon" and spec.name == "api_key":
++                    self.mic_row.hint_label.setText(
++                        f"硅基流动听写凭据{state}。自动优先耳机，断开后使用内置麦克风。"
++                        "全局语音对话和聊天窗听写共用，不影响朗读音色。")
+
+     @staticmethod
+     def _secret_state(spec: tts.TtsField) -> str:
+@@ -443,6 +461,9 @@ class VoiceChimeSettingsPage(QWidget):
          """把控件值合并写回 config（含各后端的字段键；凭据只进钥匙串）。"""
          if self.config is None:
              return
++        self.config.set("voice_input_device", self.mic.select.currentData() or "auto")
 +        self.config.set("chat_reply_voice_enabled", self.chat_voice.isChecked())
 +        self.config.set("screen_reply_voice_enabled", self.screen_voice.isChecked())
          self.config.set("voice_chime_enabled", self.enabled_check.isChecked())
@@ -541,7 +587,7 @@ index 75871e2..7c64ac6 100644
  Pillow>=10.3
  keyring>=25
 diff --git a/tests/test_config_schema.py b/tests/test_config_schema.py
-index 1a8730d..c078ebb 100644
+index 1a8730d..6328531 100644
 --- a/tests/test_config_schema.py
 +++ b/tests/test_config_schema.py
 @@ -92,6 +92,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
@@ -552,10 +598,11 @@ index 1a8730d..c078ebb 100644
          "harness_autostart",
          "harness_launch_target",
          "idle_low_fps_enabled",
-@@ -174,6 +175,10 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
+@@ -174,6 +175,11 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
          "voice_chime_schedule",
          "voice_chime_show_bubble",
          "voice_chime_show_quote",
++        "voice_input_device",
 +        "chat_reply_voice_enabled",
 +        "screen_reply_voice_enabled",
 +        "voice_chime_qwen_voice",

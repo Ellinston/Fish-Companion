@@ -11,7 +11,7 @@ from .session_store import SessionStore
 
 class VoiceChat(SpeechInput):
     def __init__(self, shell):
-        super().__init__()
+        super().__init__(config=shell.config)
         self.shell = shell
         self.service = ChatService(parent=self)
         self.service.finished.connect(self._reply)
@@ -57,7 +57,7 @@ class VoiceChat(SpeechInput):
 
     def _recording(self):
         key = self.shell.config.get("hotkey_voice_chat")
-        self._notice(f"录音中 · 再按 {key} 识别并发送\n托盘可取消，{LIMIT_SECONDS} 秒超时丢弃",
+        self._notice(f"录音中 · {self.mic_name}\n再按 {key} 识别并发送\n托盘可取消，{LIMIT_SECONDS} 秒超时丢弃",
                      LIMIT_SECONDS * 1000)
 
     def _recognizing(self):

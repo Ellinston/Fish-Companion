@@ -30,7 +30,13 @@ def desktop(tmp_path, monkeypatch):
     source = Mock()
     source.start.return_value = device
     monkeypatch.setattr(QtMultimedia, "QAudioSource", Mock(return_value=source))
-    monkeypatch.setattr(QtMultimedia, "QMediaDevices", Mock())
+    mic = Mock()
+    mic.description.return_value = "Microphone Array"
+    mic.id.return_value = b"array"
+    devices = Mock()
+    devices.audioInputs.return_value = [mic]
+    devices.return_value.audioInputs.return_value = [mic]
+    monkeypatch.setattr(QtMultimedia, "QMediaDevices", devices)
     shell = AppShell.__new__(AppShell)
     shell.enable_chat = True
     shell.app = app
@@ -153,3 +159,22 @@ def test_no_duplicate_send_or_redirect_when_busy(desktop):
     mic._reply("first", "late answer")
     assert not mic.store.list("shenshen")
     assert mic.request is None
+
+
+def test_hotkey_switches_from_headset_to_builtin_on_next_turn(desktop):
+    devices = QtMultimedia.QMediaDevices
+    array = devices.audioInputs.return_value[0]
+    headset = Mock()
+    headset.description.return_value = "耳机 (Bluetooth Headset)"
+    headset.id.return_value = b"headset"
+    devices.audioInputs.return_value = [array, headset]
+    press(desktop)
+    mic = desktop._voice_chat
+    assert QtMultimedia.QAudioSource.call_args.args[0] is headset
+    assert "Bluetooth" in desktop.instance.win.show_bubble.call_args.args[0]
+    mic.discard()
+    devices.audioInputs.return_value = [array]
+    press(desktop)
+    assert QtMultimedia.QAudioSource.call_args.args[0] is array
+    mic.discard()
+    fish_dictation.transcribe.assert_not_called()

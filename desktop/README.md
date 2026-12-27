@@ -10,6 +10,15 @@
 4. 双栏「AI 对话」输入框旁点击「听写 F4」或按 F4 开始录音，再点一次或按 F4 结束并转写。文字插入光标处，检查后按 Enter 发送。录音期间按 Esc、隐藏聊天窗或达到 30 秒会丢弃本次录音。结束后按 Esc 只能放弃返回结果，已经发出的请求无法撤回。
 5. 「看看屏幕」的观察结果以文字问答进入当前角色会话。双栏窗口还在生成上一条回答时，最多暂存最近 8 条识屏问答，结束后写入同一会话。清空、删除或切换会话时不会把暂存内容带进新对话。框选「问问肥鱼」仍使用原有独立浮窗，支持朗读。
 
+## 选择麦克风
+
+在「桌宠设置 → 语音 → 语音输入 · 麦克风」查看当前设备。全局语音对话和聊天窗 F4 共用这个选项，保存后下次录音生效，不修改系统默认设备。
+
+- 默认「自动选择」。每次开始录音时按设备名称判断，优先耳机，其次是内置麦克风阵列，再考虑其他输入。同级优先系统默认设备。跳过 ToDesk、Steam Streaming、立体声混音等已知虚拟输入。只剩虚拟设备时提示手动选择。
+- 可指定一个设备，也可选「跟随系统默认」。指定的设备断开后不会改用其他麦克风。若录音中途设备断开，小鱼丢弃本段录音，下一次按键重新检查设备。
+- 「检测音量」只在本机显示电平，最多 10 秒，切换页面或设备会停止。不保存音频，不调用识别或合成服务。
+- 硅基流动听写和朗读音色独立。使用千问朗读可同时用硅基流动听写，无需切换到 CosyVoice。
+
 ## 选择服务
 
 | 功能 | 模型 | 设置位置 |
@@ -38,7 +47,7 @@ python -m venv ../pet-venv
 ../pet-venv/Scripts/python.exe -m pip install -r ../pet-source/requirements.txt -c desktop/constraints.txt
 Set-Location ../pet-source
 $env:QT_QPA_PLATFORM = "offscreen"
-../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py
+../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py tests/test_fish_mic.py
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 
