@@ -10,6 +10,16 @@
 4. 双栏「AI 对话」输入框旁点击「听写 F4」或按 F4 开始录音，再点一次或按 F4 结束并转写。文字插入光标处，检查后按 Enter 发送。录音期间按 Esc、隐藏聊天窗或达到 30 秒会丢弃本次录音。结束后按 Esc 只能放弃返回结果，已经发出的请求无法撤回。
 5. 「看看屏幕」的观察结果以文字问答进入当前角色会话。双栏窗口还在生成上一条回答时，最多暂存最近 8 条识屏问答，结束后写入同一会话。清空、删除或切换会话时不会把暂存内容带进新对话。框选「问问肥鱼」仍使用原有独立浮窗，支持朗读。
 
+## 四月的自然语气
+
+在「桌宠设置 → 语音」选择「千问 Flash」和「四月（Maia）」，打开「朗读聊天回复」。「自然语气增强」默认开启，保存后对聊天回复和全局语音对话生效。关掉增强后恢复原来的朗读方式。识屏、报时和其他音色保持原样。
+
+「情绪试听」提供日常、开心、安慰、好奇四个样例。无需开启聊天朗读。只有点击按钮才应用当前语音设置并试听，缓存未命中时可能产生合成费用。
+
+[本地规则](extension/pet/fish_tone.py)参考本轮提问和回复。关心与安慰优先（0.94×），认真解释分层断句（0.98×），开心鼓励（1.05×）和好奇惊讶（1.03×）稍快，判断不明确时保持原速。只调整朗读副本的标点与播放速度，聊天气泡和历史记录保留原文。沿用原有的代码、链接过滤和 240 字上限。遇到数字、英文或引号等内容时，跳过额外的标点改写。
+
+语气判断不调用网络，也不会把提问拼进合成文本。按实际朗读文本和音色复用缓存，每次未命中只向四月提交一次合成。若启用「失败自动回退」，备用引擎按原文和原速处理。播放时使用 Qt 可用的音高补偿，结束后恢复原速。实际语调仍取决于合成模型。
+
 ## 选择麦克风
 
 在「桌宠设置 → 语音 → 语音输入 · 麦克风」查看当前设备。全局语音对话和聊天窗 F4 共用这个选项，保存后下次录音生效，不修改系统默认设备。
@@ -47,7 +57,7 @@ python -m venv ../pet-venv
 ../pet-venv/Scripts/python.exe -m pip install -r ../pet-source/requirements.txt -c desktop/constraints.txt
 Set-Location ../pet-source
 $env:QT_QPA_PLATFORM = "offscreen"
-../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py tests/test_fish_mic.py
+../pet-venv/Scripts/python.exe -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py tests/test_fish_mic.py tests/test_fish_tone.py
 Remove-Item Env:QT_QPA_PLATFORM
 ```
 

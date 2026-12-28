@@ -11,9 +11,11 @@ FILES = (
     "pet/chat/fish_voice_chat.py",
     "pet/fish_mic.py",
     "pet/fish_speech.py",
+    "pet/fish_tone.py",
     "pet/tts/fish_cloud.py",
     "tests/test_fish_mic.py",
     "tests/test_fish_voice.py",
+    "tests/test_fish_tone.py",
     "tests/test_fish_voice_chat.py",
 )
 
@@ -46,7 +48,7 @@ def apply(root: Path):
         with (HERE / "extension" / name).open("rb") as src, (root / name).open("xb") as dst:
             shutil.copyfileobj(src, dst)
     git("diff", "--check")
-    print("已接入桌宠源码。运行 python -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py tests/test_fish_mic.py 进行离线验证。")
+    print("已接入桌宠源码。运行 python -m pytest -q tests/test_fish_voice.py tests/test_fish_voice_chat.py tests/test_fish_mic.py tests/test_fish_tone.py 进行离线验证。")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 diff --git a/pet/app.py b/pet/app.py
-index dd55898..02a321d 100644
+index dd55898..7bb480c 100644
 --- a/pet/app.py
 +++ b/pet/app.py
 @@ -1171,6 +1171,8 @@ class PetInstance:
@@ -126,7 +126,26 @@ index dd55898..02a321d 100644
                      _ChatService.unregister_global_finished(shell._on_global_chat_finished)
                  except Exception:
                      pass
-@@ -4735,6 +4780,7 @@ class AppShell:
+@@ -4541,13 +4586,16 @@ class AppShell:
+         if getattr(self, "network_info_dialog", None) is dialog:
+             self.network_info_dialog = None
+
+-    def trigger_voice_chime_now(self, text: str = "") -> None:
++    def trigger_voice_chime_now(self, text: str = "", *, tone_preview=False) -> None:
+         """手动报时：设置页试听入口与菜单编排加回的「立即报时」共用（该菜单项默认隐藏）。
+
+         无论报时总开关是否开启都会执行（试听/手动触发语义），服务懒创建。
+         """
+         service = self._ensure_chime_service()
+-        service.say_now(text=text)
++        if tone_preview:
++            service.preview_tone(text)
++        else:
++            service.say_now(text=text)
+
+     def _toggle_flag(self, key: str, sync) -> None:
+         """布尔开关的统一实现：翻转配置 → 落盘 → 同步服务启停。
+@@ -4735,6 +4783,7 @@ class AppShell:
          if self.enable_chat:
              add_tray_action(menu, 'AI 对话', self.instance.open_chat)
              add_tray_action(menu, '快速对话（气泡）', self.instance.open_quick_chat)
@@ -153,6 +172,35 @@ index 59df73a..ea3a004 100644
  QToolButton#send-button {
      width: 34px; height: 34px; border: none; border-radius: 17px;
      color: #ffffff; background: @ACCENT@;
+diff --git a/pet/chat/service.py b/pet/chat/service.py
+index c08250b..6d0cb4f 100644
+--- a/pet/chat/service.py
++++ b/pet/chat/service.py
+@@ -90,7 +90,10 @@ class ChatService(QObject):
+         # _request_id 读写构成数据竞态。队列投递保证回调只在 GUI 线程跑。
+         worker.delta_received.connect(lambda text,rid=rid:self._delta(rid,text), Qt.QueuedConnection)
+         worker.activity_received.connect(lambda kind,text,rid=rid:self._activity(rid,kind,text), Qt.QueuedConnection)
+-        worker.completed.connect(lambda text,rid=rid:self._finished(rid,text), Qt.QueuedConnection)
++        last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
++        prompt = last.get("content") if last.get("role") == "user" else None
++        question = prompt[-240:] if isinstance(prompt, str) else ""
++        worker.completed.connect(lambda text,rid=rid:self._finished(rid,text,question), Qt.QueuedConnection)
+         worker.failed.connect(lambda text,rid=rid:self._error(rid,text), Qt.QueuedConnection)
+         worker.stopped_by_user.connect(lambda rid=rid:self._stopped(rid), Qt.QueuedConnection)
+         worker.finished.connect(lambda rid=rid:self._cleanup(rid), Qt.QueuedConnection)
+@@ -110,9 +113,11 @@ class ChatService(QObject):
+         if self._current(rid): self.delta.emit(rid,text)
+     def _activity(self,rid,kind,text):
+         if self._current(rid): self.activity.emit(rid,kind,text)
+-    def _finished(self,rid,text):
++    def _finished(self,rid,text,question=""):
+         if self._current(rid):
+             self.finished.emit(rid,text)
++            from ..fish_speech import notify_chat
++            notify_chat(text, question)
+             for cb in list(type(self)._global_finished_listeners):
+                 try: cb(text)
+                 except Exception: pass
 diff --git a/pet/chat/widgets.py b/pet/chat/widgets.py
 index 09e1550..0d1f7b2 100644
 --- a/pet/chat/widgets.py
@@ -262,16 +310,17 @@ index 09e1550..0d1f7b2 100644
      def _refresh_status_style(self) -> None:
          self.status_dot.style().unpolish(self.status_dot)
 diff --git a/pet/config.py b/pet/config.py
-index 6f85d0a..c5eb89a 100644
+index 6f85d0a..5f4f574 100644
 --- a/pet/config.py
 +++ b/pet/config.py
-@@ -1278,7 +1278,12 @@ class Config:
+@@ -1278,7 +1278,13 @@ class Config:
              # 声音——mimo / doubao 都要用户自备 API Key，拿它们当默认等于新装即静音；
              # edge 不需要任何凭据，且失败照走既有自动回退。只改仓库默认值，不动任何人
              # 本机 config.json 里的显式取值。
 -            "voice_chime_tts_backend": "edge",  # edge / mimo / sapi / doubao
 +            "voice_input_device": "auto",
 +            "chat_reply_voice_enabled": False,
++            "chat_natural_voice_enabled": True,
 +            "screen_reply_voice_enabled": False,
 +            "voice_chime_qwen_voice": "Maia",
 +            "voice_chime_silicon_voice": "claire",
@@ -279,7 +328,7 @@ index 6f85d0a..c5eb89a 100644
              "voice_chime_tts_fallback": True,  # 主后端失败自动回退 edge
              "voice_chime_mimo_model": "mimo-v2.5-tts",  # 或 mimo-v2.5-tts-voicedesign
              "voice_chime_mimo_voice": "冰糖",  # 内置音色 id（中文名即 id）
-@@ -1322,11 +1327,12 @@ class Config:
+@@ -1322,11 +1328,12 @@ class Config:
              # 把城市名报出来，与其猜一个大概率不对的城市，不如给一句可执行的引导
              # （"还没选天气城市：右键菜单 → 天气城市 → 添加城市…"）。
              # 全局快捷键（进程级，不随每宠不同）：空串 = 未绑定。
@@ -293,19 +342,20 @@ index 6f85d0a..c5eb89a 100644
              "weather_enabled": True,  # 天气功能总开关
              "weather_city": "",  # 当前城市（空 = 还没选，菜单会引导去添加）
              "weather_city_list": [],  # 城市清单（全局，上限 12，见 weather.MAX_CITIES）
-@@ -1564,6 +1570,11 @@ class Config:
+@@ -1564,6 +1571,12 @@ class Config:
              "voice_chime_show_quote",
              "voice_chime_custom_quotes_zh",
              "voice_chime_custom_quotes_en",
 +            "voice_input_device",
 +            "chat_reply_voice_enabled",
++            "chat_natural_voice_enabled",
 +            "screen_reply_voice_enabled",
 +            "voice_chime_qwen_voice",
 +            "voice_chime_silicon_voice",
              "voice_chime_tts_backend",
              "voice_chime_tts_fallback",
              "voice_chime_mimo_model",
-@@ -1620,6 +1631,7 @@ class Config:
+@@ -1620,6 +1633,7 @@ class Config:
              "hotkey_open_chat",
              "hotkey_look_screen",
              "hotkey_screen_capture",
@@ -313,7 +363,7 @@ index 6f85d0a..c5eb89a 100644
          ):
              if key not in raw:
                  continue
-@@ -1942,7 +1954,7 @@ class Config:
+@@ -1942,7 +1956,7 @@ class Config:
          # 归一化放在这里而不是只靠设置页，是因为配置文件可能被手改。
          from . import hotkey_spec as _hotkey_spec
          for _hotkey_key in ("hotkey_open_chat", "hotkey_look_screen",
@@ -481,10 +531,235 @@ index 632e823..1888e08 100644
  __all__ = [
      "FIELD_KINDS",
 diff --git a/pet/voice_chime_service.py b/pet/voice_chime_service.py
-index a651b64..fc3a9f2 100644
+index a651b64..a9a95a1 100644
 --- a/pet/voice_chime_service.py
 +++ b/pet/voice_chime_service.py
-@@ -1642,7 +1642,9 @@ class VoiceChimeService:
+@@ -293,6 +293,7 @@ class _TTSWorker(threading.Thread):
+         self._text = text
+         self._attempts = tuple(attempts)
+         self._paths = tuple(paths)
++        self.delivery = None  # (Maia cache path, Delivery), shared with the GUI completion handler
+         self._on_done = on_done
+         # 每个后端各自的临时路径：与 ``_paths`` 等长，合成前逐条登记进台账。
+         self._temp_paths = [_temp_cache_path(Path(path)) for path in self._paths]
+@@ -322,7 +323,10 @@ class _TTSWorker(threading.Thread):
+             # 会随着合成次数无界增长。
+             _register_live_temp(temp_path)
+             try:
+-                provider.synth(self._text, attempt.plan, temp_path)
++                spoken = self._text
++                if self.delivery and str(path) == self.delivery[0]:
++                    spoken = self.delivery[1].text
++                provider.synth(spoken, attempt.plan, temp_path)
+             except tts.TtsUnavailable as exc:
+                 # provider 在合成时才发现自己不可用（缺库 / 缺 Key）
+                 self._discard_partial(temp_path)
+@@ -483,6 +487,9 @@ class VoiceChimeService:
+         # 外部播报（节日提醒）经 speak() 复用本服务的音频通道：通道忙时进深度 1
+         # 待播队列，当前一段播完再播——不打断、不叠音。None 表示无待播。
+         self._pending_speech: str | None = None
++        self._pending_tone = None
++        self._synthesis_delivery = None
++        self._rate_changed = False
+         # 排队的那一条是否尊重免打扰（False = 交互应答，出队时即便在免打扰也照常
+         # 出声）。与 _pending_speech 同生命周期：入队时随文本一起置位，出队消费后
+         # 复位为默认值 True。
+@@ -575,6 +582,7 @@ class VoiceChimeService:
+         self._stop_current_segment()
+         # 待播队列同样作废：关掉开关/退出后不该再补播一条排队的语音。
+         self._pending_speech = None
++        self._pending_tone = self._synthesis_delivery = None
+         self._queued_fire = None
+         # 合成锁一并松开：当前产品路径 stop() 之后这个对象即被丢（``_sync_chime_service``
+         # 把引用置 None，下次懒创建的是新实例），所以这不是可达路径的修复，而是**防复用**：
+@@ -624,7 +632,13 @@ class VoiceChimeService:
+             return
+         self._fire(build_chime_sentence(now, self._cfg), now, build_bubble_sentence(now, self._cfg))
+
+-    def speak(self, text: str, *, log_tag: str = "外部播报", respect_quiet: bool = True) -> bool:
++    def preview_tone(self, text: str) -> None:
++        from .fish_tone import delivery
++
++        self.apply_config()
++        self.speak(text, log_tag="情绪试听", respect_quiet=False, tone=delivery(text))
++
++    def speak(self, text: str, *, log_tag: str = "外部播报", respect_quiet: bool = True, tone=None) -> bool:
+         """向本服务（进程内唯一的音频通道）提交一段**纯语音**播报，不含气泡。
+
+         供节日提醒等功能复用：合成、缓存、播放与报时**共用同一套**，因此结构上
+@@ -665,11 +679,12 @@ class VoiceChimeService:
+                 logger.debug("免打扰期间静音，丢弃本次排队语音：%s", stripped[:20])
+                 return True
+             self._pending_speech = stripped
++            self._pending_tone = tone
+             self._pending_respect_quiet = respect_quiet
+             logger.info("%s：音频通道忙，已排队待播", log_tag)
+             return True
+         self._fire(stripped, datetime.now(), None, show_bubble=False, role="speak",
+-                   respect_quiet=respect_quiet)
++                   respect_quiet=respect_quiet, tone=tone)
+         return True
+
+     @property
+@@ -927,7 +942,7 @@ class VoiceChimeService:
+
+     def _fire(self, sentence: str, now: datetime, bubble_text: str | None = None,
+               *, show_bubble: bool = True, role: str = "play",
+-              respect_quiet: bool = True) -> None:
++              respect_quiet: bool = True, tone=None) -> None:
+         """播报一次。
+
+         语音用口播文本 ``sentence``（同时作为合成输入与缓存键）；气泡用
+@@ -957,7 +972,16 @@ class VoiceChimeService:
+                 self._bubble(bubble)
+             return
+         self._cache_dir.mkdir(parents=True, exist_ok=True)
+-        paths = [self._cache_path(sentence, attempt) for attempt in attempts]
++        # 只有四月使用朗读副本。备用引擎仍以原文合成、查缓存并按原速播放。
++        paths = []
++        delivery = None
++        for attempt in attempts:
++            if tone and attempt.provider == "qwen" and attempt.plan.get("voice") == "Maia":
++                path = self._cache_path(tone.text, attempt)
++                delivery = (str(path), tone)
++            else:
++                path = self._cache_path(sentence, attempt)
++            paths.append(path)
+         # 缓存命中（含预合成已完成）直接播放，零网络延迟；合成中不阻塞缓存播放。
+         # 命中要求文件非空：失败的合成会留下 0 字节文件，只判 exists() 会把它当成
+         # 「已有缓存」→ 播出一声静音且再也不重新合成。
+@@ -975,7 +999,7 @@ class VoiceChimeService:
+             if show_bubble:
+                 self._play_and_bubble(str(out_path), sentence, bubble)
+             else:
+-                self._play_only(str(out_path))
++                self._play_speech(str(out_path), delivery)
+             return
+         if self._busy:
+             # 合成在飞（多为本次报时的预合成）：排队待补，不得直接丢弃——
+@@ -1000,6 +1024,9 @@ class VoiceChimeService:
+         self._reararm_watchdog()
+         generation = self._next_synthesis_generation()
+         worker = _TTSWorker(sentence, attempts, paths, self._worker_callback(generation))
++        self._synthesis_delivery = delivery
++        if delivery:
++            worker.delivery = delivery
+         worker.start()
+
+     def _reararm_watchdog(self) -> None:
+@@ -1096,7 +1123,9 @@ class VoiceChimeService:
+         # 期限重算。若 drain 又起了新合成，_fire 会重新布一道。
+         self._disarm_unlock_timer()
+         try:
+-            self._handle_synthesized(role, path, text, error, respect_quiet)
++            delivery = getattr(self, "_synthesis_delivery", None) if role == "speak" else None
++            self._synthesis_delivery = None
++            self._handle_synthesized(role, path, text, error, respect_quiet, delivery)
+         finally:
+             # 任何结局（完成/失败/已停止）都必须结算排队项：_stopped 时
+             # _drain 内部丢弃，其余情况补播——不能让到点报时静默消失。
+@@ -1129,7 +1158,7 @@ class VoiceChimeService:
+                    respect_quiet=respect_quiet)
+
+     def _handle_synthesized(self, role: str, path: str, text: str, error: str,
+-                            respect_quiet: bool = True) -> None:
++                            respect_quiet: bool = True, delivery=None) -> None:
+         if self._stopped:
+             # stop()（关闭开关 / 应用退出）之后才回来的结果：不再回放/气泡——
+             # 否则「关掉语音报时之后又响一声」，退出路径上还可能触碰正在析构的窗口。
+@@ -1202,10 +1231,11 @@ class VoiceChimeService:
+                     return
+                 logger.debug("播放时刻通道已被占用，外部播报回队待播：%s", text[:20])
+                 self._pending_speech = text
++                self._pending_tone = delivery[1] if delivery else None
+                 self._pending_respect_quiet = respect_quiet
+                 return
+             self._current_respect_quiet = respect_quiet
+-            self._play_only(path)
++            self._play_speech(path, delivery)
+             return
+         if self._player_engaged():
+             # 回队不盖新（同 speak 出口）：_queued_fire 里已有更新的报时排队项时，
+@@ -1240,6 +1270,7 @@ class VoiceChimeService:
+
+             self._audio_out.setVolume(self._cfg["volume"] / 100.0)
+             self._player.setSource(QUrl.fromLocalFile(path))
++            self._set_rate()
+             self._player.play()
+             # play 出口即置位"已发出 play、未见终止态"（见 _player_engaged）：
+             # 从这一刻到终止态之间，枚举判据在 LoadedMedia 窗口里会漏判。
+@@ -1250,7 +1281,30 @@ class VoiceChimeService:
+             return
+         self._bubble(bubble_text if bubble_text is not None else text)
+
+-    def _play_only(self, path: str) -> bool:
++    def _play_speech(self, path, delivery):
++        if delivery and path == delivery[0]:
++            return self._play_only(path, rate=delivery[1].rate)
++        return self._play_only(path)
++
++    def _set_rate(self, rate: float = 1.0) -> None:
++        if rate == 1.0 and not getattr(self, "_rate_changed", False):
++            return
++        try:
++            if rate != 1.0:
++                from PySide6.QtMultimedia import QMediaPlayer
++                if (hasattr(self._player, "pitchCompensationAvailability")
++                        and self._player.pitchCompensationAvailability()
++                        == QMediaPlayer.PitchCompensationAvailability.Available):
++                    self._player.setPitchCompensation(True)
++            self._player.setPlaybackRate(rate)
++            self._rate_changed = rate != 1.0
++        except Exception:
++            logger.warning("播放器无法调整语速，沿用默认播放速度")
++            if rate != 1.0:
++                self._rate_changed = True
++                self._set_rate()
++
++    def _play_only(self, path: str, *, rate: float = 1.0) -> bool:
+         """只播放音频、不展示气泡（外部播报用，气泡由调用方自己管）。
+
+         返回是否成功起播；失败只记日志——外部的气泡/提示由调用方决定，
+@@ -1267,10 +1321,12 @@ class VoiceChimeService:
+
+             self._audio_out.setVolume(self._cfg["volume"] / 100.0)
+             self._player.setSource(QUrl.fromLocalFile(path))
++            self._set_rate(rate)
+             self._player.play()
+             self._mark_play_pending()
+             return True
+         except Exception:
++            self._set_rate()
+             logger.exception("外部播报播放失败：%s", path)
+             return False
+
+@@ -1292,6 +1348,7 @@ class VoiceChimeService:
+         """
+         self._play_pending_end = False
+         self._play_pending_since = None
++        self._set_rate()
+         self._reararm_watchdog()
+
+     def _player_engaged(self) -> bool:
+@@ -1435,6 +1492,8 @@ class VoiceChimeService:
+             return
+         # getattr 守卫：object.__new__ 构造的测试替身没有 __init__ 属性
+         pending = getattr(self, "_pending_speech", None)
++        tone = getattr(self, "_pending_tone", None)
++        self._pending_tone = None
+         self._pending_speech = None
+         # 随队携带的免打扰口径一并取出、并复位为默认值（与 _pending_speech 同生命周期）。
+         respect_quiet = getattr(self, "_pending_respect_quiet", True)
+@@ -1442,7 +1501,7 @@ class VoiceChimeService:
+         if not pending or self._stopped:
+             return
+         self._fire(pending, datetime.now(), None, show_bubble=False, role="speak",
+-                   respect_quiet=respect_quiet)
++                   respect_quiet=respect_quiet, tone=tone)
+
+     def _ensure_player(self) -> bool:
+         if self._player is not None:
+@@ -1642,7 +1701,9 @@ class VoiceChimeService:
          return False
 
      def _notify_missing_tts(self) -> None:
@@ -496,18 +771,19 @@ index a651b64..fc3a9f2 100644
          self._bubble(msg)
 
 diff --git a/pet/voice_chime_settings.py b/pet/voice_chime_settings.py
-index 72313f5..08ea9a9 100644
+index 72313f5..a91465d 100644
 --- a/pet/voice_chime_settings.py
 +++ b/pet/voice_chime_settings.py
-@@ -49,6 +49,7 @@ from .modern_settings_dialog import (
+@@ -49,6 +49,8 @@ from .modern_settings_dialog import (
      ToggleSwitch,
  )
  from .settings_widgets import ModernSelect
 +from .fish_mic import MicControls
++from .fish_tone import SAMPLES
  from .voice_chime import (
      DEFAULT_BACKEND,
      DEFAULT_SHOW_BUBBLE,
-@@ -90,6 +91,13 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -90,6 +92,27 @@ class VoiceChimeSettingsPage(QWidget):
          self.enabled_check = ToggleSwitch(self)
          self.enabled_check.setChecked(bool(self.config.get("voice_chime_enabled", False)))
 
@@ -515,25 +791,43 @@ index 72313f5..08ea9a9 100644
 +        self.mic_row = SettingRow("voice_input_device", "语音输入 · 麦克风", "", self.mic, self, stacked=True)
 +        self.chat_voice = ToggleSwitch(self)
 +        self.chat_voice.setChecked(self.config.get("chat_reply_voice_enabled", False) is True)
++        self.natural_voice = ToggleSwitch(self)
++        self.natural_voice.setChecked(clean_flag(self.config.get("chat_natural_voice_enabled", True), True))
++        self.tone_buttons = []
++        previews = QWidget(self)
++        layout = QHBoxLayout(previews)
++        layout.setContentsMargins(0, 0, 0, 0)
++        for label, sample in SAMPLES.items():
++            button = QPushButton(label, previews)
++            button.setAccessibleName(f"试听{label}语气")
++            button.setToolTip(sample)
++            button.clicked.connect(lambda checked=False, text=sample: self._preview_tone(text))
++            self.tone_buttons.append(button)
++            layout.addWidget(button)
++        self.natural_voice.toggled.connect(self._refresh_tone_controls)
 +        self.screen_voice = ToggleSwitch(self)
 +        self.screen_voice.setChecked(self.config.get("screen_reply_voice_enabled", False) is True)
 +
          # ---- 调度 ----
          self.schedule_select = ModernSelect(self, width=170)
          for key in SCHEDULE_KEYS:
-@@ -183,6 +191,11 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -183,6 +206,15 @@ class VoiceChimeSettingsPage(QWidget):
              SettingsSection(
                  "基础设置",
                  [
 +                    self.mic_row,
 +                    SettingRow("chat_reply_voice_enabled", "朗读聊天回复",
 +                               "将回答交给下方语音引擎，最多读 240 字。私密对话请关闭自动回退。", self.chat_voice),
++                    SettingRow("chat_natural_voice_enabled", "自然语气增强",
++                               "千问 · 四月专用。聊天和语音对话会随语境调整停顿和语速。", self.natural_voice),
++                    SettingRow("chat_tone_preview", "情绪试听",
++                               "开启增强后，点击应用语音设置并试听四月。合成可能产生费用。", previews, stacked=True),
 +                    SettingRow("screen_reply_voice_enabled", "朗读识屏回复",
 +                               "把看屏和截图问答的回复交给语音引擎。免打扰时静音。", self.screen_voice),
                      SettingRow("voice_chime_enabled", "启用语音报时", "到点念一句时间。免打扰期间不出声，气泡照旧攒着。", self.enabled_check),
                      SettingRow("voice_chime_schedule", "报时频率", "多久报一次。", self.schedule_select),
                      SettingRow("voice_chime_custom_times", "自定义时间点", "选了「自定义时间点」才生效。", self.custom_edit),
-@@ -198,13 +211,13 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -198,13 +230,13 @@ class VoiceChimeSettingsPage(QWidget):
                      SettingRow(
                          "voice_chime_tts_backend",
                          "语音引擎",
@@ -549,7 +843,41 @@ index 72313f5..08ea9a9 100644
                          self.fallback_check,
                      ),
                      *provider_rows,
-@@ -426,7 +439,12 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -357,6 +389,25 @@ class VoiceChimeSettingsPage(QWidget):
+                 setattr(self, name, row)
+
+     # ------------------------------------------------------------ 交互
++    def _refresh_tone_controls(self) -> None:
++        maia = (self.backend_select.currentData() == "qwen"
++                and self._field_widgets["voice_chime_qwen_voice"].currentData() == "Maia")
++        self.natural_voice.setEnabled(maia)
++        for button in self.tone_buttons:
++            button.setEnabled(maia and self.natural_voice.isChecked())
++
++    def _preview_tone(self, text: str) -> None:
++        self.apply_to_config()
++        # Rows move into the voice card, but this page belongs to the settings dialog.
++        dialog = self.parent()
++        host = getattr(dialog, "_standalone_host", None)
++        if host is not None:
++            host.chime_service().preview_tone(text)
++        elif dialog is not None:
++            callback = getattr(dialog.parent(), "on_voice_chime_now", None)
++            if callable(callback):
++                callback(text, tone_preview=True)
++
+     def _on_preview_clicked(self) -> None:
+         # 先落盘当前控件值，再发试听信号（服务端按最新配置合成播放）
+         self.apply_to_config()
+@@ -381,6 +432,7 @@ class VoiceChimeSettingsPage(QWidget):
+                 row_visible[spec.name] = show
+             visible[provider.id] = row_visible
+         self._tts_panel.apply(backend, visible)
++        self._refresh_tone_controls()
+         self._refresh_secret_hints()
+
+     def refresh_backend_rows(self) -> None:
+@@ -426,7 +478,12 @@ class VoiceChimeSettingsPage(QWidget):
                  row = self._field_rows.get((provider.id, spec.name))
                  if row is None:
                      continue
@@ -563,12 +891,13 @@ index 72313f5..08ea9a9 100644
 
      @staticmethod
      def _secret_state(spec: tts.TtsField) -> str:
-@@ -443,6 +461,9 @@ class VoiceChimeSettingsPage(QWidget):
+@@ -443,6 +500,10 @@ class VoiceChimeSettingsPage(QWidget):
          """把控件值合并写回 config（含各后端的字段键；凭据只进钥匙串）。"""
          if self.config is None:
              return
 +        self.config.set("voice_input_device", self.mic.select.currentData() or "auto")
 +        self.config.set("chat_reply_voice_enabled", self.chat_voice.isChecked())
++        self.config.set("chat_natural_voice_enabled", self.natural_voice.isChecked())
 +        self.config.set("screen_reply_voice_enabled", self.screen_voice.isChecked())
          self.config.set("voice_chime_enabled", self.enabled_check.isChecked())
          self.config.set("voice_chime_schedule", self.schedule_select.currentData() or "hourly")
@@ -587,7 +916,7 @@ index 75871e2..7c64ac6 100644
  Pillow>=10.3
  keyring>=25
 diff --git a/tests/test_config_schema.py b/tests/test_config_schema.py
-index 1a8730d..6328531 100644
+index 1a8730d..344e1b6 100644
 --- a/tests/test_config_schema.py
 +++ b/tests/test_config_schema.py
 @@ -92,6 +92,7 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
@@ -598,12 +927,13 @@ index 1a8730d..6328531 100644
          "harness_autostart",
          "harness_launch_target",
          "idle_low_fps_enabled",
-@@ -174,6 +175,11 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
+@@ -174,6 +175,12 @@ RELOAD_WHITELIST_SNAPSHOT = frozenset(
          "voice_chime_schedule",
          "voice_chime_show_bubble",
          "voice_chime_show_quote",
 +        "voice_input_device",
 +        "chat_reply_voice_enabled",
++        "chat_natural_voice_enabled",
 +        "screen_reply_voice_enabled",
 +        "voice_chime_qwen_voice",
 +        "voice_chime_silicon_voice",

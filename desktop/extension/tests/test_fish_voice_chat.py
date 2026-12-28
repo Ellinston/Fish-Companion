@@ -178,3 +178,25 @@ def test_hotkey_switches_from_headset_to_builtin_on_next_turn(desktop):
     assert QtMultimedia.QAudioSource.call_args.args[0] is array
     mic.discard()
     fish_dictation.transcribe.assert_not_called()
+
+
+def test_voice_chat_tone_preserves_history(desktop):
+    shell = desktop
+    shell.config.set("voice_chime_tts_backend", "qwen")
+    fish_dictation.transcribe.return_value = "今天好累"
+    original = "没关系，你已经很努力了，先休息一下吧。"
+    press(shell)
+    mic = shell._voice_chat
+    stream = Mock(side_effect=lambda *args: iter([original]))
+    mic.service.provider = SimpleNamespace(stream=stream)
+    speak = shell._ensure_chime_service.return_value.speak
+    for turn in range(2):
+        if turn:
+            press(shell)
+        press(shell)
+        wait_until(shell, lambda: speak.call_count == turn + 1)
+        assert speak.call_args.args[0] == original
+        tone = speak.call_args.kwargs["tone"]
+        assert tone.rate == .94 and tone.text == "没关系……你已经很努力了。先休息一下吧。"
+        assert shell.instance.win.show_bubble.call_args.args[0] == original
+    assert stream.call_args.args[0][-2]["content"] == original
